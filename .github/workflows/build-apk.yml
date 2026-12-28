@@ -61,6 +61,8 @@ jobs:
           gradle-version: 9.3.1
 
       - name: Restore shared debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         shell: bash
         run: |
           set -euo pipefail
@@ -73,13 +75,12 @@ jobs:
           if [ ! -f "./debug.keystore" ]; then
             if [ -f "./debug.keystore.base64" ]; then
               echo "Restoring shared debug keystore from debug.keystore.base64..."
-              if base64 --help >/dev/null 2>&1; then
-                base64 -d ./debug.keystore.base64 > ./debug.keystore
-              else
-                python3 -c "import base64, pathlib; pathlib.Path('debug.keystore').write_bytes(base64.b64decode(pathlib.Path('debug.keystore.base64').read_text()))"
-              fi
+              python3 -c "import base64, pathlib; pathlib.Path('debug.keystore').write_bytes(base64.b64decode(pathlib.Path('debug.keystore.base64').read_text().strip()))"
+            elif [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
+              echo "Restoring shared debug keystore from DEBUG_KEYSTORE_BASE64 secret..."
+              python3 -c "import base64, os, pathlib; pathlib.Path('debug.keystore').write_bytes(base64.b64decode(os.environ['DEBUG_KEYSTORE_BASE64'].strip()))"
             else
-              echo "debug.keystore.base64 not found; generating fallback debug keystore..."
+              echo "::warning::debug.keystore.base64 not found (and DEBUG_KEYSTORE_BASE64 secret is empty); generating fallback debug keystore. In-place updates and Firebase Google Sign-In SHA-1 verification will NOT match the AI Studio build."
               "$KEYTOOL_BIN" -genkeypair \
                 -keystore "./debug.keystore" \
                 -storepass "android" \

@@ -2,12 +2,11 @@ package com.example.ui.screens
 
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
-import android.webkit.MimeTypeMap
 import android.widget.MediaController
+import android.widget.Toast
 import android.widget.VideoView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -17,20 +16,22 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PictureAsPdf
-import androidx.compose.material.icons.outlined.VideoFile
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -48,7 +49,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -68,78 +68,72 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.util.Locale
 import java.util.UUID
 
-internal data class GoalAttachment(
-    val id: String,
-    val goalId: String,
-    val type: String, // "PDF", "DOC", "IMAGE", "VIDEO"
-    val title: String,
-    val mimeType: String,
-    val uriString: String = "",
-    val localPath: String = "",
-    val addedAtMillis: Long = System.currentTimeMillis()
-) {
-    companion object {
-        const val TYPE_PDF = "PDF"
-        const val TYPE_DOC = "DOC"
-        const val TYPE_IMAGE = "IMAGE"
-        const val TYPE_VIDEO = "VIDEO"
-    }
+enum class GoalAttachmentType {
+    PDF,
+    DOC,
+    IMAGE,
+    VIDEO
 }
 
-private const val PREFS_GOAL_ATTACHMENTS = "noorstudy_goal_attachments"
-private const val GOAL_ATTACHMENTS_DIR = "goal_attachments"
+data class GoalAttachment(
+    val id: String,
+    val goalId: String,
+    val name: String,
+    val type: GoalAttachmentType,
+    val localPath: String,
+    val mimeType: String,
+    val addedAtMillis: Long
+)
 
-internal fun loadGoalAttachments(
-    context: Context,
-    userId: String
-): Map<String, List<GoalAttachment>> {
+private const val PREFS_GOAL_ATTACHMENTS = "noorstudy_goal_attachments"
+private const val DIR_GOAL_ATTACHMENTS = "goal_attachments"
+
+fun loadGoalAttachments(context: Context, userId: String): Map<String, List<GoalAttachment>> {
     val prefs = context.applicationContext.getSharedPreferences(PREFS_GOAL_ATTACHMENTS, Context.MODE_PRIVATE)
     val raw = prefs.getString("attachments_$userId", null) ?: return emptyMap()
     return runCatching {
         val arr = JSONArray(raw)
-        val list = (0 until arr.length()).mapNotNull { i ->
-            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+        val result = mutableMapOf<String, MutableList<GoalAttachment>>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val path = obj.optString("localPath", "")
             val goalId = obj.optString("goalId", "")
-            val localPath = obj.optString("localPath", "")
-            val uriString = obj.optString("uriString", "")
-            if (goalId.isBlank()) return@mapNotNull null
-            if (localPath.isNotBlank() && !File(localPath).exists() && uriString.isBlank()) {
-                return@mapNotNull null
-            }
-            GoalAttachment(
+            if (path.isBlank() || goalId.isBlank() || !File(path).exists()) continue
+            val typeName = obj.optString("type", GoalAttachmentType.DOC.name)
+            val type = runCatching { GoalAttachmentType.valueOf(typeName) }
+                .getOrDefault(GoalAttachmentType.DOC)
+            val item = GoalAttachment(
                 id = obj.optString("id", UUID.randomUUID().toString()),
                 goalId = goalId,
-                type = obj.optString("type", GoalAttachment.TYPE_DOC),
-                title = obj.optString("title", "Attachment"),
+                name = obj.optString("name", "Attachment"),
+                type = type,
+                localPath = path,
                 mimeType = obj.optString("mimeType", "*/*"),
-                uriString = uriString,
-                localPath = localPath,
                 addedAtMillis = obj.optLong("addedAtMillis", 0L)
             )
+            result.getOrPut(goalId) { mutableListOf() }.add(item)
         }
-        list.groupBy { it.goalId }
+        result.mapValues { (_, list) -> list.sortedByDescending { it.addedAtMillis } }
     }.getOrDefault(emptyMap())
 }
 
-internal fun saveGoalAttachments(
+fun saveGoalAttachments(
     context: Context,
     userId: String,
-    grouped: Map<String, List<GoalAttachment>>
+    attachmentsByGoal: Map<String, List<GoalAttachment>>
 ) {
     val arr = JSONArray()
-    grouped.values.flatten().forEach { item ->
+    attachmentsByGoal.values.flatten().forEach { item ->
         arr.put(
             JSONObject().apply {
                 put("id", item.id)
                 put("goalId", item.goalId)
-                put("type", item.type)
-                put("title", item.title)
-                put("mimeType", item.mimeType)
-                put("uriString", item.uriString)
+                put("name", item.name)
+                put("type", item.type.name)
                 put("localPath", item.localPath)
+                put("mimeType", item.mimeType)
                 put("addedAtMillis", item.addedAtMillis)
             }
         )
@@ -151,13 +145,23 @@ internal fun saveGoalAttachments(
         .apply()
 }
 
-internal fun deleteGoalAttachmentFile(item: GoalAttachment) {
-    if (item.localPath.isNotBlank()) {
-        runCatching { File(item.localPath).delete() }
-    }
+fun deleteGoalAttachmentFile(attachment: GoalAttachment) {
+    runCatching { File(attachment.localPath).delete() }
 }
 
-internal fun resolveGoalUriDisplayName(context: Context, uri: Uri): String {
+fun deleteAllAttachmentsForGoal(
+    context: Context,
+    userId: String,
+    goalId: String,
+    currentMap: Map<String, List<GoalAttachment>>
+): Map<String, List<GoalAttachment>> {
+    currentMap[goalId].orEmpty().forEach(::deleteGoalAttachmentFile)
+    val updated = currentMap.toMutableMap().apply { remove(goalId) }
+    saveGoalAttachments(context, userId, updated)
+    return updated
+}
+
+private fun resolveGoalUriDisplayName(context: Context, uri: Uri, fallback: String): String {
     return runCatching {
         context.contentResolver.query(
             uri,
@@ -173,97 +177,97 @@ internal fun resolveGoalUriDisplayName(context: Context, uri: Uri): String {
                 null
             }
         }
-    }.getOrNull()?.trim().orEmpty()
+    }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: fallback
 }
 
-internal fun copyGoalAttachmentToPrivateStorage(
+fun copyGoalAttachmentToPrivateStorage(
     context: Context,
     goalId: String,
     uri: Uri,
-    forcedType: String? = null
+    fallbackType: GoalAttachmentType
 ): GoalAttachment? {
     return runCatching {
-        val rawName = resolveGoalUriDisplayName(context, uri)
-        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
-            .ifBlank { "*/*" }
-        val resolvedType = forcedType ?: when {
-            mime.startsWith("image/", ignoreCase = true) -> GoalAttachment.TYPE_IMAGE
-            mime.startsWith("video/", ignoreCase = true) -> GoalAttachment.TYPE_VIDEO
-            mime.contains("pdf", ignoreCase = true) || rawName.endsWith(".pdf", ignoreCase = true) ->
-                GoalAttachment.TYPE_PDF
-            else -> GoalAttachment.TYPE_DOC
+        val dir = File(context.filesDir, DIR_GOAL_ATTACHMENTS).apply { mkdirs() }
+        val resolvedMime = context.contentResolver.getType(uri)?.trim().orEmpty()
+        val inferredType = when {
+            resolvedMime.equals("application/pdf", ignoreCase = true) -> GoalAttachmentType.PDF
+            resolvedMime.startsWith("image/", ignoreCase = true) -> GoalAttachmentType.IMAGE
+            resolvedMime.startsWith("video/", ignoreCase = true) -> GoalAttachmentType.VIDEO
+            else -> fallbackType
         }
-        val extFromMime = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime).orEmpty()
-        val extFromName = rawName.substringAfterLast('.', "").takeIf { it.length in 1..6 }.orEmpty()
-        val ext = extFromName.ifBlank {
-            extFromMime.ifBlank {
-                when (resolvedType) {
-                    GoalAttachment.TYPE_PDF -> "pdf"
-                    GoalAttachment.TYPE_IMAGE -> "jpg"
-                    GoalAttachment.TYPE_VIDEO -> "mp4"
-                    else -> "bin"
-                }
+        val fallbackName = when (inferredType) {
+            GoalAttachmentType.PDF -> "Study Document.pdf"
+            GoalAttachmentType.DOC -> "Study File"
+            GoalAttachmentType.IMAGE -> "Study Photo"
+            GoalAttachmentType.VIDEO -> "Study Video"
+        }
+        val displayName = resolveGoalUriDisplayName(context, uri, fallbackName)
+        val extFromName = displayName.substringAfterLast('.', "").lowercase()
+            .takeIf { it.isNotEmpty() && it.length <= 5 && it.all(Char::isLetterOrDigit) }
+        val ext = extFromName ?: when (inferredType) {
+            GoalAttachmentType.PDF -> "pdf"
+            GoalAttachmentType.IMAGE -> "jpg"
+            GoalAttachmentType.VIDEO -> "mp4"
+            GoalAttachmentType.DOC -> "bin"
+        }
+        val finalMime = resolvedMime.ifBlank {
+            when (inferredType) {
+                GoalAttachmentType.PDF -> "application/pdf"
+                GoalAttachmentType.IMAGE -> "image/*"
+                GoalAttachmentType.VIDEO -> "video/mp4"
+                GoalAttachmentType.DOC -> "*/*"
             }
-        }.lowercase(Locale.US)
-
-        val dir = File(context.filesDir, GOAL_ATTACHMENTS_DIR).apply { mkdirs() }
+        }
         val id = UUID.randomUUID().toString()
-        val safeTarget = File(dir, "goal_${System.currentTimeMillis()}_${id.take(6)}.$ext")
+        val targetFile = File(dir, "goal_${System.currentTimeMillis()}_${id.take(8)}.$ext")
         context.contentResolver.openInputStream(uri)?.use { input ->
-            safeTarget.outputStream().use { output ->
+            targetFile.outputStream().use { output ->
                 input.copyTo(output)
             }
         } ?: return null
 
-        val defaultTitle = when (resolvedType) {
-            GoalAttachment.TYPE_PDF -> "PDF Document"
-            GoalAttachment.TYPE_IMAGE -> "Study Photo"
-            GoalAttachment.TYPE_VIDEO -> "Study Video"
-            else -> "Study Document"
-        }
         GoalAttachment(
             id = id,
             goalId = goalId,
-            type = resolvedType,
-            title = rawName.ifBlank { defaultTitle },
-            mimeType = mime,
-            uriString = uri.toString(),
-            localPath = safeTarget.absolutePath,
+            name = displayName,
+            type = inferredType,
+            localPath = targetFile.absolutePath,
+            mimeType = finalMime,
             addedAtMillis = System.currentTimeMillis()
         )
     }.getOrNull()
 }
 
-internal fun openGoalDocument(context: Context, attachment: GoalAttachment): Boolean {
-    return runCatching {
-        val targetUri: Uri = if (attachment.localPath.isNotBlank() && File(attachment.localPath).exists()) {
-            FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                File(attachment.localPath)
-            )
-        } else if (attachment.uriString.isNotBlank()) {
-            Uri.parse(attachment.uriString)
-        } else {
-            return false
-        }
+fun openGoalDocument(context: Context, attachment: GoalAttachment) {
+    val file = File(attachment.localPath)
+    if (!file.exists()) {
+        Toast.makeText(context, context.getString(R.string.goal_attach_missing_file), Toast.LENGTH_SHORT).show()
+        return
+    }
+    runCatching {
+        val contentUri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file
+        )
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(targetUri, attachment.mimeType.ifBlank { "*/*" })
+            setDataAndType(contentUri, attachment.mimeType.ifBlank { "*/*" })
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
-        true
-    }.getOrDefault(false)
+    }.onFailure {
+        Toast.makeText(context, context.getString(R.string.folders_open_error), Toast.LENGTH_SHORT).show()
+    }
 }
 
 @Composable
-internal fun GoalAttachmentPickerDialog(
+fun GoalAttachmentPickerDialog(
     goalTitle: String,
-    onPickPdfOrDoc: () -> Unit,
-    onPickPhoto: () -> Unit,
-    onPickVideo: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onPickDocument: () -> Unit,
+    onPickImage: () -> Unit,
+    onPickVideo: () -> Unit
 ) {
     val colors = NoorStudyThemeTokens.colors
     AlertDialog(
@@ -271,13 +275,12 @@ internal fun GoalAttachmentPickerDialog(
         containerColor = colors.cardSurface,
         titleContentColor = colors.textPrimary,
         textContentColor = colors.textSecondary,
-        shape = RoundedCornerShape(22.dp),
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = stringResource(R.string.goal_attach_dialog_title),
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.ExtraBold
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 18.sp
                 )
                 Text(
                     text = goalTitle,
@@ -294,28 +297,28 @@ internal fun GoalAttachmentPickerDialog(
                     icon = Icons.Outlined.PictureAsPdf,
                     iconBg = colors.dangerSoft,
                     iconTint = colors.danger,
-                    title = stringResource(R.string.goal_attach_pdf_doc),
-                    subtitle = stringResource(R.string.goal_attach_pdf_doc_sub),
-                    onClick = onPickPdfOrDoc,
-                    modifier = Modifier.testTag("goal_attach_option_doc")
+                    title = stringResource(R.string.goal_attach_option_pdf),
+                    subtitle = stringResource(R.string.goal_attach_option_pdf_desc),
+                    onClick = onPickDocument,
+                    modifier = Modifier.testTag("goal_attach_pick_pdf")
                 )
                 AttachmentOptionRow(
                     icon = Icons.Outlined.Image,
                     iconBg = colors.skySoft,
                     iconTint = colors.sky,
-                    title = stringResource(R.string.goal_attach_photo),
-                    subtitle = stringResource(R.string.goal_attach_photo_sub),
-                    onClick = onPickPhoto,
-                    modifier = Modifier.testTag("goal_attach_option_photo")
+                    title = stringResource(R.string.goal_attach_option_image),
+                    subtitle = stringResource(R.string.goal_attach_option_image_desc),
+                    onClick = onPickImage,
+                    modifier = Modifier.testTag("goal_attach_pick_image")
                 )
                 AttachmentOptionRow(
-                    icon = Icons.Outlined.VideoFile,
+                    icon = Icons.Outlined.VideoLibrary,
                     iconBg = colors.purpleSoft,
                     iconTint = colors.purple,
-                    title = stringResource(R.string.goal_attach_video),
-                    subtitle = stringResource(R.string.goal_attach_video_sub),
+                    title = stringResource(R.string.goal_attach_option_video),
+                    subtitle = stringResource(R.string.goal_attach_option_video_desc),
                     onClick = onPickVideo,
-                    modifier = Modifier.testTag("goal_attach_option_video")
+                    modifier = Modifier.testTag("goal_attach_pick_video")
                 )
             }
         },
@@ -333,7 +336,7 @@ internal fun GoalAttachmentPickerDialog(
 
 @Composable
 private fun AttachmentOptionRow(
-    icon: ImageVector,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
     iconBg: Color,
     iconTint: Color,
     title: String,
@@ -385,73 +388,122 @@ private fun AttachmentOptionRow(
 }
 
 @Composable
-internal fun GoalAttachmentChip(
+fun GoalAttachmentCard(
     attachment: GoalAttachment,
     onOpen: () -> Unit,
-    onRemove: () -> Unit
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val colors = NoorStudyThemeTokens.colors
-    val (icon, tint, bg) = when (attachment.type) {
-        GoalAttachment.TYPE_PDF -> Triple(Icons.Outlined.PictureAsPdf, colors.danger, colors.dangerSoft)
-        GoalAttachment.TYPE_IMAGE -> Triple(Icons.Outlined.Image, colors.sky, colors.skySoft)
-        GoalAttachment.TYPE_VIDEO -> Triple(Icons.Outlined.VideoFile, colors.purple, colors.purpleSoft)
-        else -> Triple(Icons.Outlined.Description, colors.gold, colors.goldBadgeFill)
+    val (icon, tint, softBg, typeLabel) = when (attachment.type) {
+        GoalAttachmentType.PDF -> Quad(Icons.Outlined.PictureAsPdf, colors.danger, colors.dangerSoft, "PDF")
+        GoalAttachmentType.DOC -> Quad(Icons.Outlined.Description, colors.gold, colors.goldBadgeFill, "DOC")
+        GoalAttachmentType.IMAGE -> Quad(Icons.Outlined.Image, colors.sky, colors.skySoft, "PHOTO")
+        GoalAttachmentType.VIDEO -> Quad(Icons.Outlined.PlayArrow, colors.purple, colors.purpleSoft, "VIDEO")
     }
 
-    Row(
-        modifier = Modifier
-            .widthIn(max = 220.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(bg)
-            .border(1.dp, tint.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
-            .clickable(onClick = onOpen)
-            .padding(start = 8.dp, end = 2.dp, top = 4.dp, bottom = 4.dp)
-            .testTag("goal_attachment_chip_${attachment.id}"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    val thumbnailBitmap by produceState<android.graphics.Bitmap?>(
+        initialValue = null,
+        key1 = attachment.localPath,
+        key2 = attachment.type
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(15.dp)
-        )
-        Text(
-            text = attachment.title,
-            color = colors.textPrimary,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false)
-        )
-        Box(
-            modifier = Modifier
-                .size(24.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onRemove)
-                .testTag("goal_attachment_remove_${attachment.id}"),
-            contentAlignment = Alignment.Center
+        if (attachment.type == GoalAttachmentType.IMAGE) {
+            value = withContext(Dispatchers.IO) {
+                runCatching {
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                    BitmapFactory.decodeFile(attachment.localPath, opts)
+                }.getOrNull()
+            }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.buttonSurface)
+            .border(1.dp, colors.insetBorder, RoundedCornerShape(14.dp))
+            .clickable(onClick = onOpen)
+            .padding(start = 10.dp, top = 6.dp, bottom = if (thumbnailBitmap != null) 10.dp else 6.dp, end = 2.dp)
+            .testTag("goal_attachment_card_${attachment.id}"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = stringResource(R.string.goal_attach_remove),
-                tint = colors.textMuted,
-                modifier = Modifier.size(13.dp)
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(softBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = typeLabel,
+                    tint = tint,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = attachment.name,
+                    color = colors.textPrimary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = typeLabel,
+                    color = tint,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.5.sp
+                )
+            }
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier.testTag("goal_attachment_delete_${attachment.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = stringResource(R.string.goal_attach_remove),
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+        }
+
+        val bmp = thumbnailBitmap
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = attachment.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 8.dp)
+                    .height(140.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.Black)
             )
         }
     }
 }
 
+private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
 @Composable
-internal fun GoalImagePreviewDialog(
+fun GoalImagePreviewDialog(
     attachment: GoalAttachment,
     onDismiss: () -> Unit
 ) {
-    val bitmap by produceState<Bitmap?>(initialValue = null, attachment.localPath) {
+    val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, key1 = attachment.localPath) {
         value = withContext(Dispatchers.IO) {
-            if (attachment.localPath.isBlank()) null
-            else runCatching { BitmapFactory.decodeFile(attachment.localPath) }.getOrNull()
+            runCatching { BitmapFactory.decodeFile(attachment.localPath) }.getOrNull()
         }
     }
 
@@ -463,11 +515,13 @@ internal fun GoalImagePreviewDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.94f))
-                .padding(16.dp)
+                .padding(16.dp),
+            contentAlignment = Alignment.Center
         ) {
             Column(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.SpaceBetween
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -475,7 +529,7 @@ internal fun GoalImagePreviewDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = attachment.title,
+                        text = attachment.name,
                         color = Color.White,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
@@ -483,10 +537,10 @@ internal fun GoalImagePreviewDialog(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
+                    Spacer(modifier = Modifier.width(8.dp))
                     IconButton(
                         onClick = onDismiss,
                         modifier = Modifier
-                            .size(48.dp)
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.16f))
                     ) {
@@ -498,31 +552,24 @@ internal fun GoalImagePreviewDialog(
                     }
                 }
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(vertical = 16.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    val bmp = bitmap
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = attachment.title,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(14.dp))
-                        )
-                    } else {
-                        Text(
-                            text = stringResource(R.string.goal_attach_open_error),
-                            color = Color.White.copy(alpha = 0.8f),
-                            fontSize = 13.5.sp,
-                            textAlign = TextAlign.Center
-                        )
-                    }
+                val bmp = bitmap
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = attachment.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(420.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                    )
+                } else {
+                    Text(
+                        text = stringResource(R.string.goal_attach_missing_file),
+                        color = Color.White.copy(alpha = 0.8f),
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center
+                    )
                 }
             }
         }
@@ -530,7 +577,7 @@ internal fun GoalImagePreviewDialog(
 }
 
 @Composable
-internal fun GoalVideoPreviewDialog(
+fun GoalVideoPreviewDialog(
     attachment: GoalAttachment,
     onDismiss: () -> Unit
 ) {
@@ -559,7 +606,7 @@ internal fun GoalVideoPreviewDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = attachment.title,
+                        text = attachment.name,
                         color = Color.White,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
@@ -567,10 +614,10 @@ internal fun GoalVideoPreviewDialog(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
+                    Spacer(modifier = Modifier.width(8.dp))
                     IconButton(
                         onClick = onDismiss,
                         modifier = Modifier
-                            .size(48.dp)
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.16f))
                     ) {
@@ -582,9 +629,9 @@ internal fun GoalVideoPreviewDialog(
                     }
                 }
 
-                if (playbackError || attachment.localPath.isBlank()) {
+                if (playbackError || !File(attachment.localPath).exists()) {
                     Text(
-                        text = stringResource(R.string.goal_attach_open_error),
+                        text = stringResource(R.string.goal_attach_video_error),
                         color = colors.amberBright,
                         fontSize = 13.5.sp,
                         textAlign = TextAlign.Center

@@ -1,16 +1,15 @@
 package com.example.ui.screens
 
-import android.content.Context
 import android.net.Uri
-import android.provider.OpenableColumns
-import android.widget.MediaController
-import android.widget.VideoView
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -20,13 +19,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -39,13 +35,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -62,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -71,15 +66,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.data.DailyStudyGoalDoc
 import com.example.ui.components.EmeraldCard
@@ -89,10 +82,6 @@ import com.example.ui.theme.NoorStudyThemeTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.File
-import java.util.UUID
 
 data class DayConsistencyItem(
     val dateKey: String,
@@ -100,13 +89,6 @@ data class DayConsistencyItem(
     val dayOfMonth: String,
     val isToday: Boolean,
     val isCompleted: Boolean
-)
-
-private data class LocalMotivationVideo(
-    val id: String,
-    val title: String,
-    val localPath: String,
-    val addedAtMillis: Long
 )
 
 @Composable
@@ -133,24 +115,102 @@ fun StudyBellScreen(
     val scope = rememberCoroutineScope()
 
     var showAddGoalDialog by remember { mutableStateOf(false) }
-    var motivationVideos by remember(currentUserId) {
-        mutableStateOf(loadMotivationVideos(context, currentUserId))
+    var attachmentsByGoal by remember(currentUserId) {
+        mutableStateOf(loadGoalAttachments(context, currentUserId))
     }
-    var playingVideo by remember { mutableStateOf<LocalMotivationVideo?>(null) }
+    var attachTargetGoal by remember { mutableStateOf<DailyStudyGoalDoc?>(null) }
+    var activePickerGoalId by remember { mutableStateOf<String?>(null) }
+    var previewImage by remember { mutableStateOf<GoalAttachment?>(null) }
+    var previewVideo by remember { mutableStateOf<GoalAttachment?>(null) }
+
+    fun savePickedAttachment(goalId: String, uri: Uri, fallbackType: GoalAttachmentType) {
+        scope.launch {
+            Toast.makeText(context, context.getString(R.string.goal_attach_saving), Toast.LENGTH_SHORT).show()
+            val saved = withContext(Dispatchers.IO) {
+                copyGoalAttachmentToPrivateStorage(context, goalId, uri, fallbackType)
+            }
+            if (saved != null) {
+                val updated = attachmentsByGoal.toMutableMap()
+                val existing = updated[goalId].orEmpty()
+                updated[goalId] = listOf(saved) + existing
+                attachmentsByGoal = updated
+                saveGoalAttachments(context, currentUserId, updated)
+                Toast.makeText(context, context.getString(R.string.goal_attach_saved), Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, context.getString(R.string.goal_attach_failed), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val documentPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val goalId = activePickerGoalId
+        activePickerGoalId = null
+        if (uri != null && goalId != null) {
+            savePickedAttachment(goalId, uri, GoalAttachmentType.DOC)
+        }
+    }
+
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val goalId = activePickerGoalId
+        activePickerGoalId = null
+        if (uri != null && goalId != null) {
+            savePickedAttachment(goalId, uri, GoalAttachmentType.IMAGE)
+        }
+    }
 
     val videoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val saved = withContext(Dispatchers.IO) {
-                    copyMotivationVideoToStorage(context, uri)
-                }
-                if (saved != null) {
-                    val updated = listOf(saved) + motivationVideos
-                    motivationVideos = updated
-                    saveMotivationVideos(context, currentUserId, updated)
-                }
+        val goalId = activePickerGoalId
+        activePickerGoalId = null
+        if (uri != null && goalId != null) {
+            savePickedAttachment(goalId, uri, GoalAttachmentType.VIDEO)
+        }
+    }
+
+    // Auto-ring swing + scale animation matching HTML @keyframes bellRing
+    val bellRotation = remember { Animatable(0f) }
+    val bellScale = remember { Animatable(1f) }
+    var previousTappedToday by remember { mutableStateOf(isTappedToday) }
+    var manualRingTick by remember { mutableStateOf(0) }
+
+    LaunchedEffect(isTappedToday, manualRingTick) {
+        val newlyCompleted = isTappedToday && !previousTappedToday
+        previousTappedToday = isTappedToday
+        if (newlyCompleted || manualRingTick > 0) {
+            launch {
+                bellRotation.snapTo(0f)
+                bellRotation.animateTo(
+                    targetValue = 0f,
+                    animationSpec = keyframes {
+                        durationMillis = 750
+                        0f at 0
+                        16f at 112
+                        -16f at 225
+                        12f at 337
+                        -10f at 450
+                        6f at 562
+                        0f at 750
+                    }
+                )
+            }
+            launch {
+                bellScale.snapTo(1f)
+                bellScale.animateTo(
+                    targetValue = 1f,
+                    animationSpec = keyframes {
+                        durationMillis = 750
+                        1f at 0
+                        1.08f at 160
+                        1.05f at 340
+                        1.02f at 560
+                        1f at 750
+                    }
+                )
             }
         }
     }
@@ -162,12 +222,57 @@ fun StudyBellScreen(
     )
     val bellButtonCd = stringResource(R.string.cd_study_bell_button)
 
+    val completedGoalsCount = remember(dailyGoals, todayDateKey) {
+        dailyGoals.count { it.completedDateKey == todayDateKey }
+    }
+    val allGoalsDone = dailyGoals.isNotEmpty() && completedGoalsCount == dailyGoals.size
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // =================================================================
-        // DARK SLATE-NAVY STREAK HERO WITH CIRCULAR STUDY BELL BUTTON
+        // 1. TODAY'S STUDY GOALS AT THE VERY TOP (+ Add Goal & per-goal Add)
+        // =================================================================
+        TodayStudyGoalsCard(
+            todayDateKey = todayDateKey,
+            goals = dailyGoals,
+            attachmentsByGoal = attachmentsByGoal,
+            onOpenAddGoal = { showAddGoalDialog = true },
+            onToggleGoal = onToggleDailyGoal,
+            onDeleteGoal = { goalId ->
+                attachmentsByGoal = deleteAllAttachmentsForGoal(
+                    context = context,
+                    userId = currentUserId,
+                    goalId = goalId,
+                    currentMap = attachmentsByGoal
+                )
+                onDeleteDailyGoal(goalId)
+            },
+            onOpenAttachDialog = { goal -> attachTargetGoal = goal },
+            onOpenAttachment = { attachment ->
+                when (attachment.type) {
+                    GoalAttachmentType.IMAGE -> previewImage = attachment
+                    GoalAttachmentType.VIDEO -> previewVideo = attachment
+                    GoalAttachmentType.PDF, GoalAttachmentType.DOC -> openGoalDocument(context, attachment)
+                }
+            },
+            onRemoveAttachment = { attachment ->
+                deleteGoalAttachmentFile(attachment)
+                val updated = attachmentsByGoal.toMutableMap()
+                val remaining = updated[attachment.goalId].orEmpty().filterNot { it.id == attachment.id }
+                if (remaining.isEmpty()) {
+                    updated.remove(attachment.goalId)
+                } else {
+                    updated[attachment.goalId] = remaining
+                }
+                attachmentsByGoal = updated
+                saveGoalAttachments(context, currentUserId, updated)
+            }
+        )
+
+        // =================================================================
+        // 2. DARK BELL COMPLETION HERO BELOW GOALS (Auto-rings on completion)
         // =================================================================
         Box(
             modifier = Modifier
@@ -178,221 +283,185 @@ fun StudyBellScreen(
                         colors = listOf(colors.darkHeroStart, colors.darkHeroEnd)
                     )
                 )
-                .padding(18.dp)
+                .padding(horizontal = 18.dp, vertical = 20.dp)
                 .testTag("streak_hero_card")
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.streak_hero_overline),
-                            color = colors.amberBright.copy(alpha = 0.9f),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.sp
-                        )
-                        Row(
-                            verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = currentStreak.toString(),
-                                color = colors.amberBright,
-                                fontSize = 40.sp,
-                                fontWeight = FontWeight.Black,
-                                lineHeight = 42.sp,
-                                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
-                            )
-                            Text(
-                                text = "\uD83D\uDD25 Days",
-                                color = Color.White.copy(alpha = 0.9f),
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(bottom = 5.dp)
-                            )
-                        }
-                        Text(
-                            text = stringResource(R.string.streak_hero_meta, bestStreak, totalDays),
-                            color = Color.White.copy(alpha = 0.72f),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
+            // Top-right sound toggle
+            IconButton(
+                onClick = onToggleSound,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White.copy(alpha = 0.1f))
+                    .testTag("toggle_sound_button")
+            ) {
+                Icon(
+                    imageVector = if (soundEnabled) {
+                        Icons.AutoMirrored.Outlined.VolumeUp
+                    } else {
+                        Icons.AutoMirrored.Outlined.VolumeOff
+                    },
+                    contentDescription = stringResource(R.string.cd_toggle_sound),
+                    tint = if (soundEnabled) colors.bellGreen else Color.White.copy(alpha = 0.7f),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
 
-                    // Interactive Circular Study Bell Button
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(96.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (isTappedToday) {
-                                        colors.bellGreen.copy(alpha = 0.2f)
-                                    } else {
-                                        Color.White.copy(alpha = 0.08f)
-                                    }
-                                )
-                                .border(3.dp, ringAccent, CircleShape)
-                                .semantics { contentDescription = bellButtonCd }
-                                .clickable(
-                                    enabled = !isTappedToday,
-                                    role = Role.Button,
-                                    onClick = onRingStudyBell
-                                )
-                                .testTag("bell_button"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                Icon(
-                                    imageVector = if (isTappedToday) {
-                                        Icons.Rounded.Check
-                                    } else {
-                                        Icons.Outlined.Notifications
-                                    },
-                                    contentDescription = null,
-                                    tint = ringAccent,
-                                    modifier = Modifier.size(30.dp)
-                                )
-                                Spacer(modifier = Modifier.height(3.dp))
-                                Text(
-                                    text = if (isTappedToday) "DONE" else "CHECK IN",
-                                    color = ringAccent,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    letterSpacing = 0.6.sp
-                                )
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(92.dp)
+                        .scale(bellScale.value)
+                        .rotate(bellRotation.value)
+                        .clip(CircleShape)
+                        .background(
+                            if (isTappedToday) {
+                                colors.bellGreen.copy(alpha = 0.24f)
+                            } else {
+                                colors.amberBright.copy(alpha = 0.14f)
                             }
-                        }
-                    }
+                        )
+                        .border(3.dp, ringAccent, CircleShape)
+                        .semantics { contentDescription = bellButtonCd }
+                        .clickable(
+                            role = Role.Button,
+                            onClick = {
+                                manualRingTick++
+                                if (!isTappedToday) {
+                                    onRingStudyBell()
+                                }
+                            }
+                        )
+                        .testTag("bell_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isTappedToday) {
+                            Icons.Rounded.Check
+                        } else {
+                            Icons.Outlined.Notifications
+                        },
+                        contentDescription = null,
+                        tint = ringAccent,
+                        modifier = Modifier.size(38.dp)
+                    )
                 }
 
-                // Bottom Hero Row: Status pill + Sound Toggle
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Text(
+                    text = stringResource(R.string.streak_hero_overline),
+                    color = colors.amberBright.copy(alpha = 0.9f),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.sp
+                )
+
+                Spacer(modifier = Modifier.height(2.dp))
+
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = currentStreak.toString(),
+                        color = colors.amberBright,
+                        fontSize = 36.sp,
+                        fontWeight = FontWeight.Black,
+                        lineHeight = 38.sp,
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
+                    Text(
+                        text = "\uD83D\uDD25 Days",
+                        color = Color.White.copy(alpha = 0.92f),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.1f))
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                        .testTag("bell_status"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (isTappedToday) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = colors.bellGreen,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                    Text(
+                        text = when {
+                            isTappedToday && allGoalsDone ->
+                                stringResource(R.string.bell_status_all_goals_done)
+                            isTappedToday ->
+                                stringResource(R.string.bell_status_done)
+                            dailyGoals.isNotEmpty() ->
+                                stringResource(R.string.bell_status_waiting_goals, dailyGoals.size)
+                            else ->
+                                stringResource(R.string.bell_status_add_or_tap)
+                        },
+                        color = Color.White.copy(alpha = 0.92f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // 3-Column Streak Stats Grid inside the dark bell card
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
+                    DarkStatMiniBox(
+                        label = stringResource(R.string.streak_mini_current),
+                        value = currentStreak.toString(),
+                        valueColor = colors.amberBright,
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(50))
-                            .background(Color.White.copy(alpha = 0.1f))
-                            .padding(horizontal = 12.dp, vertical = 7.dp)
-                            .testTag("bell_status"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (isTappedToday) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = null,
-                                tint = colors.bellGreen,
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
-                        Text(
-                            text = if (isTappedToday) {
-                                stringResource(R.string.bell_status_done)
-                            } else {
-                                stringResource(R.string.bell_status_pending)
-                            },
-                            color = Color.White.copy(alpha = 0.92f),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    Box(
+                            .testTag("stat_current_streak")
+                    )
+                    DarkStatMiniBox(
+                        label = stringResource(R.string.streak_mini_best),
+                        value = bestStreak.toString(),
+                        valueColor = Color.White,
                         modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.White.copy(alpha = 0.12f))
-                            .clickable(onClick = onToggleSound)
-                            .testTag("toggle_sound_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (soundEnabled) {
-                                Icons.AutoMirrored.Outlined.VolumeUp
-                            } else {
-                                Icons.AutoMirrored.Outlined.VolumeOff
-                            },
-                            contentDescription = stringResource(R.string.cd_toggle_sound),
-                            tint = if (soundEnabled) colors.bellGreen else Color.White.copy(alpha = 0.65f),
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
+                            .weight(1f)
+                            .testTag("stat_best_streak")
+                    )
+                    DarkStatMiniBox(
+                        label = stringResource(R.string.streak_mini_total),
+                        value = totalDays.toString(),
+                        valueColor = colors.bellGreen,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("stat_total_days")
+                    )
                 }
             }
         }
 
-        // 3-Column Stats Row
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(IntrinsicSize.Max),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        // =================================================================
+        // 3. LAST 7 DAYS CONSISTENCY CARD AT THE VERY BOTTOM
+        // =================================================================
+        EmeraldCard(
+            contentPadding = PaddingValues(18.dp),
+            modifier = Modifier.testTag("last_7_days_card")
         ) {
-            StatSummaryCard(
-                label = stringResource(R.string.stat_current_streak),
-                value = currentStreak.toString(),
-                emoji = "\uD83D\uDD25",
-                valueColor = colors.amber,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .testTag("stat_current_streak")
-            )
-            StatSummaryCard(
-                label = stringResource(R.string.stat_best_streak),
-                value = bestStreak.toString(),
-                emoji = "\uD83C\uDFC6",
-                valueColor = colors.textPrimary,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .testTag("stat_best_streak")
-            )
-            StatSummaryCard(
-                label = stringResource(R.string.stat_total_days),
-                value = totalDays.toString(),
-                emoji = "\uD83D\uDCDA",
-                valueColor = colors.emerald,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .testTag("stat_total_days")
-            )
-        }
-
-        // Today's Study Goals Card
-        TodayStudyGoalsCard(
-            todayDateKey = todayDateKey,
-            goals = dailyGoals,
-            onOpenAddGoal = { showAddGoalDialog = true },
-            onToggleGoal = onToggleDailyGoal,
-            onDeleteGoal = onDeleteDailyGoal
-        )
-
-        // Last 7 Days Card (Interactive Tappable Consistency Boxes)
-        EmeraldCard(contentPadding = PaddingValues(18.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -412,185 +481,18 @@ fun StudyBellScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 last7Days.forEach { day ->
                     DayConsistencyColumn(
                         day = day,
-                        onToggle = { onToggleCheckInDate(day.dateKey) }
+                        onToggle = { onToggleCheckInDate(day.dateKey) },
+                        modifier = Modifier.weight(1f)
                     )
-                }
-            }
-        }
-
-        // =================================================================
-        // MOTIVATION VIDEOS CARD (Local Device Clips via Photo Picker)
-        // =================================================================
-        EmeraldCard(
-            contentPadding = PaddingValues(16.dp),
-            modifier = Modifier.testTag("motivation_videos_card")
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.dangerSoft),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.VideoLibrary,
-                            contentDescription = null,
-                            tint = colors.danger,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                    Column {
-                        Text(
-                            text = stringResource(R.string.motivation_videos_title),
-                            color = colors.textPrimary,
-                            fontSize = 15.5.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Text(
-                            text = stringResource(R.string.motivation_videos_subtitle),
-                            color = colors.textSecondary,
-                            fontSize = 11.5.sp,
-                            maxLines = 2
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(colors.dangerSoft)
-                        .border(1.dp, colors.danger.copy(alpha = 0.25f), RoundedCornerShape(11.dp))
-                        .clickable {
-                            videoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                            )
-                        }
-                        .defaultMinSize(minHeight = 38.dp)
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                        .testTag("motivation_add_video_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = stringResource(R.string.motivation_add_video),
-                        color = colors.danger,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            if (motivationVideos.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(colors.deepInset)
-                        .border(1.dp, colors.insetBorder, RoundedCornerShape(12.dp))
-                        .padding(14.dp)
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(
-                            text = stringResource(R.string.motivation_empty_title),
-                            color = colors.textPrimary,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = stringResource(R.string.motivation_empty_subtitle),
-                            color = colors.textSecondary,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp
-                        )
-                    }
-                }
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    motivationVideos.forEach { clip ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(colors.deepInset)
-                                .border(1.dp, colors.insetBorder, RoundedCornerShape(12.dp))
-                                .clickable { playingVideo = clip }
-                                .padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 4.dp)
-                                .testTag("motivation_video_row_${clip.id}"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.dangerSoft),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.PlayArrow,
-                                    contentDescription = stringResource(R.string.motivation_play_video),
-                                    tint = colors.danger,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = clip.title,
-                                    color = colors.textPrimary,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = stringResource(R.string.motivation_play_video),
-                                    color = colors.danger,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-
-                            IconButton(
-                                onClick = {
-                                    runCatching { File(clip.localPath).delete() }
-                                    val updated = motivationVideos.filterNot { it.id == clip.id }
-                                    motivationVideos = updated
-                                    saveMotivationVideos(context, currentUserId, updated)
-                                },
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.DeleteOutline,
-                                    contentDescription = stringResource(R.string.motivation_delete_video),
-                                    tint = colors.textMuted,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -606,188 +508,104 @@ fun StudyBellScreen(
         )
     }
 
-    val activeVideo = playingVideo
+    val targetGoal = attachTargetGoal
+    if (targetGoal != null) {
+        GoalAttachmentPickerDialog(
+            goalTitle = targetGoal.title,
+            onDismiss = { attachTargetGoal = null },
+            onPickDocument = {
+                activePickerGoalId = targetGoal.id
+                attachTargetGoal = null
+                documentPickerLauncher.launch(
+                    arrayOf(
+                        "application/pdf",
+                        "application/msword",
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        "application/vnd.ms-powerpoint",
+                        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                        "text/plain"
+                    )
+                )
+            },
+            onPickImage = {
+                activePickerGoalId = targetGoal.id
+                attachTargetGoal = null
+                imagePickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onPickVideo = {
+                activePickerGoalId = targetGoal.id
+                attachTargetGoal = null
+                videoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                )
+            }
+        )
+    }
+
+    val activeImage = previewImage
+    if (activeImage != null) {
+        GoalImagePreviewDialog(
+            attachment = activeImage,
+            onDismiss = { previewImage = null }
+        )
+    }
+
+    val activeVideo = previewVideo
     if (activeVideo != null) {
-        MotivationVideoPlayerDialog(
-            video = activeVideo,
-            onDismiss = { playingVideo = null }
+        GoalVideoPreviewDialog(
+            attachment = activeVideo,
+            onDismiss = { previewVideo = null }
         )
     }
 }
 
 @Composable
-private fun MotivationVideoPlayerDialog(
-    video: LocalMotivationVideo,
-    onDismiss: () -> Unit
+private fun DarkStatMiniBox(
+    label: String,
+    value: String,
+    valueColor: Color,
+    modifier: Modifier = Modifier
 ) {
-    val colors = NoorStudyThemeTokens.colors
-    var playbackError by remember { mutableStateOf(false) }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.White.copy(alpha = 0.08f))
+            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 6.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.94f))
-                .padding(16.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = video.title,
-                        color = Color.White,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.16f))
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = stringResource(R.string.cd_close),
-                            tint = Color.White
-                        )
-                    }
-                }
-
-                if (playbackError) {
-                    Text(
-                        text = stringResource(R.string.motivation_video_error),
-                        color = colors.amberBright,
-                        fontSize = 13.5.sp,
-                        textAlign = TextAlign.Center
-                    )
-                } else {
-                    AndroidView(
-                        factory = { ctx ->
-                            VideoView(ctx).apply {
-                                val controller = MediaController(ctx)
-                                controller.setAnchorView(this)
-                                setMediaController(controller)
-                                setVideoPath(video.localPath)
-                                setOnPreparedListener { mp ->
-                                    mp.isLooping = false
-                                    start()
-                                }
-                                setOnErrorListener { _, _, _ ->
-                                    playbackError = true
-                                    true
-                                }
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(340.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                    )
-                }
-            }
-        }
-    }
-}
-
-private const val PREFS_MOTIVATION_VIDEOS = "noorstudy_motivation_videos"
-
-private fun loadMotivationVideos(context: Context, userId: String): List<LocalMotivationVideo> {
-    val prefs = context.applicationContext.getSharedPreferences(PREFS_MOTIVATION_VIDEOS, Context.MODE_PRIVATE)
-    val raw = prefs.getString("videos_$userId", null) ?: return emptyList()
-    return runCatching {
-        val arr = JSONArray(raw)
-        (0 until arr.length()).mapNotNull { i ->
-            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
-            val path = obj.optString("localPath", "")
-            if (path.isBlank() || !File(path).exists()) return@mapNotNull null
-            LocalMotivationVideo(
-                id = obj.optString("id", UUID.randomUUID().toString()),
-                title = obj.optString("title", "Study Clip"),
-                localPath = path,
-                addedAtMillis = obj.optLong("addedAtMillis", 0L)
-            )
-        }
-    }.getOrDefault(emptyList())
-}
-
-private fun saveMotivationVideos(
-    context: Context,
-    userId: String,
-    videos: List<LocalMotivationVideo>
-) {
-    val arr = JSONArray()
-    videos.forEach { v ->
-        arr.put(
-            JSONObject().apply {
-                put("id", v.id)
-                put("title", v.title)
-                put("localPath", v.localPath)
-                put("addedAtMillis", v.addedAtMillis)
-            }
+        Text(
+            text = value,
+            color = valueColor,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Black,
+            style = TextStyle(fontFeatureSettings = "tnum")
+        )
+        Text(
+            text = label.uppercase(),
+            color = Color.White.copy(alpha = 0.78f),
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.5.sp,
+            maxLines = 1
         )
     }
-    context.applicationContext
-        .getSharedPreferences(PREFS_MOTIVATION_VIDEOS, Context.MODE_PRIVATE)
-        .edit()
-        .putString("videos_$userId", arr.toString())
-        .apply()
-}
-
-private fun copyMotivationVideoToStorage(context: Context, uri: Uri): LocalMotivationVideo? {
-    return runCatching {
-        val dir = File(context.filesDir, "motivation_videos").apply { mkdirs() }
-        val id = UUID.randomUUID().toString()
-        val displayName = context.contentResolver.query(
-            uri,
-            arrayOf(OpenableColumns.DISPLAY_NAME),
-            null,
-            null,
-            null
-        )?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (idx >= 0) cursor.getString(idx) else null
-            } else {
-                null
-            }
-        }?.trim()?.takeIf { it.isNotEmpty() } ?: "Study Motivation Clip"
-        val target = File(dir, "clip_${System.currentTimeMillis()}.mp4")
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            target.outputStream().use { output ->
-                input.copyTo(output)
-            }
-        } ?: return null
-        LocalMotivationVideo(
-            id = id,
-            title = displayName,
-            localPath = target.absolutePath,
-            addedAtMillis = System.currentTimeMillis()
-        )
-    }.getOrNull()
 }
 
 @Composable
 private fun TodayStudyGoalsCard(
     todayDateKey: String,
     goals: List<DailyStudyGoalDoc>,
+    attachmentsByGoal: Map<String, List<GoalAttachment>>,
     onOpenAddGoal: () -> Unit,
     onToggleGoal: (DailyStudyGoalDoc) -> Unit,
-    onDeleteGoal: (String) -> Unit
+    onDeleteGoal: (String) -> Unit,
+    onOpenAttachDialog: (DailyStudyGoalDoc) -> Unit,
+    onOpenAttachment: (GoalAttachment) -> Unit,
+    onRemoveAttachment: (GoalAttachment) -> Unit
 ) {
     val colors = NoorStudyThemeTokens.colors
     val totalGoals = goals.size
@@ -845,14 +663,14 @@ private fun TodayStudyGoalsCard(
             GoldButton(
                 onClick = onOpenAddGoal,
                 cornerRadius = 11.dp,
-                minHeight = 38.dp,
-                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+                minHeight = 40.dp,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 modifier = Modifier.testTag("add_daily_goal_button")
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Add,
                     contentDescription = null,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
@@ -869,10 +687,10 @@ private fun TodayStudyGoalsCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .background(colors.deepInset)
-                    .border(1.dp, colors.insetBorder, RoundedCornerShape(12.dp))
-                    .padding(12.dp)
+                    .border(1.dp, colors.insetBorder, RoundedCornerShape(14.dp))
+                    .padding(14.dp)
                     .testTag("goals_empty_state")
             ) {
                 Text(
@@ -922,14 +740,18 @@ private fun TodayStudyGoalsCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 goals.forEach { goal ->
                     val isTickedToday = goal.completedDateKey == todayDateKey
                     DailyGoalRow(
                         goal = goal,
                         isTickedToday = isTickedToday,
+                        attachments = attachmentsByGoal[goal.id].orEmpty(),
                         onToggle = { onToggleGoal(goal) },
-                        onDelete = { onDeleteGoal(goal.id) }
+                        onDelete = { onDeleteGoal(goal.id) },
+                        onOpenAttach = { onOpenAttachDialog(goal) },
+                        onOpenAttachment = onOpenAttachment,
+                        onRemoveAttachment = onRemoveAttachment
                     )
                 }
             }
@@ -941,12 +763,16 @@ private fun TodayStudyGoalsCard(
 private fun DailyGoalRow(
     goal: DailyStudyGoalDoc,
     isTickedToday: Boolean,
+    attachments: List<GoalAttachment>,
     onToggle: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onOpenAttach: () -> Unit,
+    onOpenAttachment: (GoalAttachment) -> Unit,
+    onRemoveAttachment: (GoalAttachment) -> Unit
 ) {
     val colors = NoorStudyThemeTokens.colors
     val checkBg by animateColorAsState(
-        targetValue = if (isTickedToday) colors.emerald else colors.deepInset,
+        targetValue = if (isTickedToday) colors.emerald else colors.cardSurface,
         animationSpec = tween(220),
         label = "goal_check_bg"
     )
@@ -961,74 +787,122 @@ private fun DailyGoalRow(
         label = "goal_check_scale"
     )
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (isTickedToday) colors.checkFill.copy(alpha = 0.55f) else colors.deepInset)
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (isTickedToday) colors.checkFill.copy(alpha = 0.5f) else colors.cardSurface)
             .border(
                 width = 1.dp,
                 color = if (isTickedToday) colors.emerald.copy(alpha = 0.55f) else colors.insetBorder,
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(16.dp)
             )
-            .clickable(onClick = onToggle)
-            .padding(start = 6.dp, top = 4.dp, bottom = 4.dp, end = 4.dp)
+            .padding(start = 6.dp, top = 6.dp, bottom = if (attachments.isNotEmpty()) 10.dp else 6.dp, end = 4.dp)
             .testTag("daily_goal_row_${goal.id}"),
-        verticalAlignment = Alignment.CenterVertically
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onToggle)
-                .testTag("daily_goal_checkbox_${goal.id}"),
-            contentAlignment = Alignment.Center
+                .fillMaxWidth()
+                .clickable(onClick = onToggle),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(24.dp)
-                    .scale(scale)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(checkBg)
-                    .border(1.8.dp, checkBorder, RoundedCornerShape(7.dp)),
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onToggle)
+                    .testTag("daily_goal_checkbox_${goal.id}"),
                 contentAlignment = Alignment.Center
             ) {
-                if (isTickedToday) {
-                    Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = stringResource(R.string.cd_toggle_goal),
-                        tint = colors.textOnGold,
-                        modifier = Modifier.size(16.dp)
-                    )
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .scale(scale)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(checkBg)
+                        .border(1.8.dp, checkBorder, RoundedCornerShape(7.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isTickedToday) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = stringResource(R.string.cd_toggle_goal),
+                            tint = colors.textOnGold,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
+            }
+
+            Text(
+                text = goal.title,
+                color = if (isTickedToday) colors.textMuted else colors.textPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                textDecoration = if (isTickedToday) TextDecoration.LineThrough else TextDecoration.None,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 4.dp)
+            )
+
+            // Side "Add" button styled like HTML .btn-attach
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.goldBadgeFill)
+                    .border(1.dp, colors.goldBadgeBorder, RoundedCornerShape(10.dp))
+                    .clickable(onClick = onOpenAttach)
+                    .defaultMinSize(minHeight = 36.dp)
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag("daily_goal_attach_${goal.id}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.AttachFile,
+                    contentDescription = null,
+                    tint = colors.goldBright,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = stringResource(R.string.goals_attach_button),
+                    color = colors.goldBright,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.testTag("daily_goal_delete_${goal.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.DeleteOutline,
+                    contentDescription = stringResource(R.string.cd_delete_goal),
+                    tint = colors.danger,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
 
-        Text(
-            text = goal.title,
-            color = if (isTickedToday) colors.textMuted else colors.textPrimary,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            textDecoration = if (isTickedToday) TextDecoration.LineThrough else TextDecoration.None,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 4.dp)
-        )
-
-        IconButton(
-            onClick = onDelete,
-            modifier = Modifier
-                .size(40.dp)
-                .testTag("daily_goal_delete_${goal.id}")
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.DeleteOutline,
-                contentDescription = stringResource(R.string.cd_delete_goal),
-                tint = colors.danger,
-                modifier = Modifier.size(18.dp)
-            )
+        if (attachments.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                attachments.forEach { attachment ->
+                    GoalAttachmentCard(
+                        attachment = attachment,
+                        onOpen = { onOpenAttachment(attachment) },
+                        onRemove = { onRemoveAttachment(attachment) }
+                    )
+                }
+            }
         }
     }
 }
@@ -1126,55 +1000,15 @@ private fun AddDailyGoalDialog(
 }
 
 @Composable
-private fun StatSummaryCard(
-    label: String,
-    value: String,
-    emoji: String,
-    valueColor: Color,
-    modifier: Modifier = Modifier
-) {
-    val colors = NoorStudyThemeTokens.colors
-    EmeraldCard(
-        modifier = modifier,
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            text = label,
-            color = colors.textSecondary,
-            fontSize = 12.5.sp,
-            lineHeight = 16.sp,
-            textAlign = TextAlign.Center
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Text(
-                text = value,
-                color = valueColor,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.ExtraBold,
-                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
-            )
-            Text(
-                text = emoji,
-                fontSize = 19.sp
-            )
-        }
-    }
-}
-
-@Composable
 private fun DayConsistencyColumn(
     day: DayConsistencyItem,
-    onToggle: () -> Unit
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val colors = NoorStudyThemeTokens.colors
     val boxShape = RoundedCornerShape(12.dp)
     val boxBg by animateColorAsState(
-        targetValue = if (day.isCompleted) colors.checkFill else colors.deepInset,
+        targetValue = if (day.isCompleted) colors.checkFill else colors.cardSurface,
         animationSpec = tween(220),
         label = "day_box_bg"
     )
@@ -1190,44 +1024,39 @@ private fun DayConsistencyColumn(
     val toggleCd = stringResource(R.string.cd_toggle_day_checkin, day.dayShortName, day.dayOfMonth)
 
     Column(
-        modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
+        modifier = modifier
+            .clip(boxShape)
+            .background(boxBg)
+            .border(if (day.isCompleted || day.isToday) 1.8.dp else 1.dp, boxBorder, boxShape)
             .clickable(role = Role.Button, onClick = onToggle)
             .semantics { contentDescription = toggleCd }
-            .padding(horizontal = 2.dp, vertical = 4.dp)
+            .defaultMinSize(minHeight = 56.dp)
+            .padding(horizontal = 2.dp, vertical = 8.dp)
             .testTag("consistency_day_${day.dateKey}"),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Text(
             text = day.dayShortName,
             color = if (day.isToday) colors.gold else colors.textSecondary,
-            fontSize = 12.sp,
-            fontWeight = if (day.isToday) FontWeight.Bold else FontWeight.Medium
+            fontSize = 11.sp,
+            fontWeight = if (day.isToday) FontWeight.ExtraBold else FontWeight.SemiBold,
+            maxLines = 1
         )
-        Box(
-            modifier = Modifier
-                .size(42.dp)
-                .clip(boxShape)
-                .background(boxBg)
-                .border(if (day.isCompleted || day.isToday) 1.5.dp else 1.dp, boxBorder, boxShape),
-            contentAlignment = Alignment.Center
-        ) {
-            if (day.isCompleted) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = stringResource(R.string.cd_checked_in),
-                    tint = colors.emerald,
-                    modifier = Modifier.size(19.dp)
-                )
-            } else {
-                Text(
-                    text = day.dayOfMonth,
-                    color = if (day.isToday) colors.goldBright else colors.textSecondary,
-                    fontSize = 13.sp,
-                    fontWeight = if (day.isToday) FontWeight.Bold else FontWeight.Medium
-                )
-            }
+        if (day.isCompleted) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = stringResource(R.string.cd_checked_in),
+                tint = colors.emerald,
+                modifier = Modifier.size(18.dp)
+            )
+        } else {
+            Text(
+                text = day.dayOfMonth,
+                color = if (day.isToday) colors.goldBright else colors.textPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
+            )
         }
     }
 }

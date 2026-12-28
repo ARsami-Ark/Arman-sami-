@@ -16,11 +16,36 @@ private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
+fun hasBundledFirebaseConfig(context: Context): Boolean {
+    val res = context.applicationContext.resources
+    val pkg = context.applicationContext.packageName
+    return res.getIdentifier("google_app_id", "string", pkg) != 0 &&
+        res.getIdentifier("google_api_key", "string", pkg) != 0
+}
+
+fun firebaseConfigDiagnostic(context: Context): String {
+    val res = context.applicationContext.resources
+    val pkg = context.applicationContext.packageName
+    val missing = buildList {
+        if (res.getIdentifier("google_app_id", "string", pkg) == 0) add("google_app_id")
+        if (res.getIdentifier("google_api_key", "string", pkg) == 0) add("google_api_key")
+        if (res.getIdentifier("default_web_client_id", "string", pkg) == 0) add("default_web_client_id")
+    }
+    return if (missing.isEmpty()) {
+        "Firebase resources are bundled."
+    } else {
+        "Missing: ${missing.joinToString(", ")}"
+    }
+}
+
 fun isFirebaseAvailable(context: Context): Boolean = runCatching {
     val appContext = context.applicationContext
     if (FirebaseApp.getApps(appContext).isNotEmpty()) {
         true
     } else {
+        if (!hasBundledFirebaseConfig(appContext)) {
+            Log.w(TAG, "Firebase config missing from APK (${firebaseConfigDiagnostic(appContext)}).")
+        }
         FirebaseApp.initializeApp(appContext) != null
     }
 }.onFailure { error ->

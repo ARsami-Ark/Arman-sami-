@@ -11,6 +11,7 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
+import com.example.firebase.firebaseConfigDiagnostic
 import com.example.firebase.isFirebaseAvailable
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -109,7 +110,8 @@ fun onGoogleSignInClicked(
     onAuthCancelled: () -> Unit = {}
 ) {
     if (!isFirebaseAvailable(context)) {
-        onAuthError("Google Sign-In is unavailable in this APK build (Firebase config not bundled). Install the APK from AI Studio or continue as Guest.")
+        val details = firebaseConfigDiagnostic(context)
+        onAuthError("Google Sign-In is unavailable in this APK build ($details). Install the APK from AI Studio or continue as Guest.")
         return
     }
     if (credentialManager == null) {

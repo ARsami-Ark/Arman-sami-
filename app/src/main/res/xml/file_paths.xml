@@ -6,4 +6,7 @@
     <cache-path
         name="connect_videos"
         path="connect_videos/" />
+    <files-path
+        name="goal_attachments"
+        path="goal_attachments/" />
 </paths>
