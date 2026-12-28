@@ -1,0 +1,534 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default-deny global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidIsoDateTime(value) {
+      return value is string && value.size() >= 16 && value.size() <= 25 &&
+             value.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?$');
+    }
+
+    // --- ENTITY VALIDATION BLUEPRINTS ---
+
+    function isValidUserProfile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.studyGoal is string && data.studyGoal.size() <= 120 &&
+             (!('studentClass' in data) || (data.studentClass is string && data.studentClass.size() <= 60)) &&
+             (!('studentAge' in data) || (data.studentAge is string && data.studentAge.size() <= 12)) &&
+             (!('targetExam' in data) || (data.targetExam is string && data.targetExam.size() <= 80)) &&
+             (!('subjects' in data) || (data.subjects is string && data.subjects.size() <= 200)) &&
+             (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 120)) &&
+             data.eventName is string && data.eventName.size() >= 1 && data.eventName.size() <= 80 &&
+             isValidIsoDateTime(data.eventDateIso) &&
+             data.soundEnabled is bool &&
+             data.defaultsSeeded is bool &&
+             (!('hijriDayOffset' in data) || (data.hijriDayOffset is int && data.hijriDayOffset >= -1 && data.hijriDayOffset <= 1)) &&
+             (!('pyqAutoTagEnabled' in data) || data.pyqAutoTagEnabled is bool) &&
+             (!('pyqFocusRange' in data) || (data.pyqFocusRange is string && data.pyqFocusRange.size() <= 40)) &&
+             (!('showStreakPublicly' in data) || data.showStreakPublicly is bool) &&
+             (!('showClassPublicly' in data) || data.showClassPublicly is bool) &&
+             (!('notifyDoubtReplies' in data) || data.notifyDoubtReplies is bool) &&
+             (!('notifyDailyStreak' in data) || data.notifyDailyStreak is bool) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCountdownEvent(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             isValidIsoDateTime(data.targetDateIso) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidStudyCheckIn(data, userId, dateKey) {
+      return data.userId is string && data.userId == userId &&
+             data.dateKey is string && data.dateKey == dateKey &&
+             data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidNoteCategory(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidStudyNote(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+             data.title is string && data.title.size() <= 100 &&
+             data.text is string && data.text.size() <= 5000 &&
+             (data.title.size() > 0 || data.text.size() > 0) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidTodoTask(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.dateKey is string && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+             data.priority is string && data.priority in ['HIGH', 'MEDIUM', 'LOW'] &&
+             data.reminderTime is string && data.reminderTime.size() <= 20 &&
+             data.completed is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidDailyStudyGoal(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+             data.completedDateKey is string &&
+             (data.completedDateKey == '' || data.completedDateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidStudyDoubt(data, authorId) {
+      return data.authorId is string && data.authorId == authorId &&
+             data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
+             (!('authorStreak' in data) || (data.authorStreak is int && data.authorStreak >= -1 && data.authorStreak <= 10000)) &&
+             (!('authorClass' in data) || (data.authorClass is string && data.authorClass.size() <= 60)) &&
+             data.subject is string && data.subject in ['Physics', 'Chemistry', 'Math', 'CS'] &&
+             data.topic is string && data.topic.size() <= 100 &&
+             data.description is string && data.description.size() >= 1 && data.description.size() <= 2000 &&
+             data.photoPreset is string && data.photoPreset.size() <= 60 &&
+             data.photoLocalPath is string && data.photoLocalPath.size() <= 300 &&
+             data.videoLabel is string && data.videoLabel.size() <= 120 &&
+             (!('upvoterIds' in data) || (data.upvoterIds is list && data.upvoterIds.size() <= 500)) &&
+             data.solved is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSelfUpvoteChange(beforeList, afterList, uid) {
+      return afterList is list &&
+             afterList.size() <= 500 &&
+             (
+               (afterList.size() == beforeList.size() + 1 && !(uid in beforeList) && (uid in afterList) && afterList.hasAll(beforeList)) ||
+               (afterList.size() + 1 == beforeList.size() && (uid in beforeList) && !(uid in afterList) && beforeList.hasAll(afterList))
+             );
+    }
+
+    function isValidDoubtSolution(data, authorId) {
+      return data.doubtId is string && isValidId(data.doubtId) &&
+             data.authorId is string && data.authorId == authorId &&
+             data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 2000 &&
+             (!('photoLocalPath' in data) || (data.photoLocalPath is string && data.photoLocalPath.size() <= 300)) &&
+             (!('videoLabel' in data) || (data.videoLabel is string && data.videoLabel.size() <= 120)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidStudyFolder(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidStudyFile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.folderName is string && data.folderName.size() >= 1 && data.folderName.size() <= 40 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.fileType is string && data.fileType in ['PDF', 'IMAGE', 'LINK', 'DOC'] &&
+             data.uriOrUrl is string && data.uriOrUrl.size() <= 500 &&
+             data.localPath is string && data.localPath.size() <= 300 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidConnectPeer(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.studentClass is string && data.studentClass.size() <= 60 &&
+             data.targetExam is string && data.targetExam.size() <= 80 &&
+             data.streak is int && data.streak >= -1 && data.streak <= 10000 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidDoubtRequest(data, senderId) {
+      return data.doubtId is string && isValidId(data.doubtId) &&
+             data.doubtSubject is string && data.doubtSubject in ['Physics', 'Chemistry', 'Math', 'CS'] &&
+             data.doubtTopic is string && data.doubtTopic.size() <= 100 &&
+             data.doubtDescription is string && data.doubtDescription.size() >= 1 && data.doubtDescription.size() <= 300 &&
+             data.senderId is string && data.senderId == senderId &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60 &&
+             data.recipientId is string && isValidId(data.recipientId) && data.recipientId != senderId &&
+             data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 60 &&
+             data.note is string && data.note.size() <= 200 &&
+             data.status is string && data.status in ['PENDING', 'ACCEPTED', 'DECLINED', 'SOLVED'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // --- USER PROFILE & PRIVATE SUBCOLLECTIONS ---
+    match /users/{userId} {
+      // Strictly owner-only PII & settings isolation
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'studyGoal', 'eventName',
+                         'eventDateIso', 'soundEnabled', 'defaultsSeeded', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'studyGoal', 'studentClass', 'studentAge',
+                         'targetExam', 'subjects', 'email', 'eventName', 'eventDateIso',
+                         'soundEnabled', 'defaultsSeeded', 'hijriDayOffset', 'pyqAutoTagEnabled',
+                         'pyqFocusRange', 'showStreakPublicly', 'showClassPublicly',
+                         'notifyDoubtReplies', 'notifyDailyStreak', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'studyGoal', 'studentClass', 'studentAge', 'targetExam',
+                         'subjects', 'email', 'eventName', 'eventDateIso', 'soundEnabled',
+                         'defaultsSeeded', 'hijriDayOffset', 'pyqAutoTagEnabled', 'pyqFocusRange',
+                         'showStreakPublicly', 'showClassPublicly', 'notifyDoubtReplies',
+                         'notifyDailyStreak', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Private extra countdown events
+      match /countdowns/{countdownId} {
+        allow get: if isOwner(userId) && isValidId(countdownId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(countdownId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'targetDateIso', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'targetDateIso', 'createdAt', 'updatedAt']) &&
+                         isValidCountdownEvent(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(countdownId) &&
+                         isValidCountdownEvent(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'targetDateIso', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(countdownId);
+      }
+
+      // Private daily study bell check-ins
+      match /checkIns/{dateKey} {
+        allow get: if isOwner(userId) && isValidId(dateKey);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(dateKey) &&
+                         incoming().keys().hasAll(['userId', 'dateKey', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'dateKey', 'createdAt']) &&
+                         isValidStudyCheckIn(incoming(), userId, dateKey);
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(dateKey);
+      }
+
+      // Private notepad categories
+      match /categories/{categoryId} {
+        allow get: if isOwner(userId) && isValidId(categoryId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(categoryId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'createdAt']) &&
+                         isValidNoteCategory(incoming(), userId);
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(categoryId);
+      }
+
+      // Private study notes
+      match /notes/{noteId} {
+        allow get: if isOwner(userId) && isValidId(noteId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(noteId) &&
+                         incoming().keys().hasAll(['userId', 'category', 'title', 'text', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'category', 'title', 'text', 'createdAt', 'updatedAt']) &&
+                         isValidStudyNote(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(noteId) &&
+                         isValidStudyNote(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['category', 'title', 'text', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(noteId);
+      }
+
+      // Private Planner To-Do tasks
+      match /todos/{todoId} {
+        allow get: if isOwner(userId) && isValidId(todoId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(todoId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'dateKey', 'title', 'category', 'priority',
+                           'reminderTime', 'completed', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'dateKey', 'title', 'category', 'priority',
+                           'reminderTime', 'completed', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidTodoTask(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(todoId) &&
+                         isValidTodoTask(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'dateKey', 'title', 'category', 'priority',
+                           'reminderTime', 'completed', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(todoId);
+      }
+
+      // Private Daily Study Goals
+      match /studyGoals/{goalId} {
+        allow get: if isOwner(userId) && isValidId(goalId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(goalId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'title', 'completedDateKey', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'title', 'completedDateKey', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidDailyStudyGoal(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(goalId) &&
+                         isValidDailyStudyGoal(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'completedDateKey', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(goalId);
+      }
+
+      // Private Study Folders
+      match /studyFolders/{folderId} {
+        allow get: if isOwner(userId) && isValidId(folderId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(folderId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'createdAt']) &&
+                         isValidStudyFolder(incoming(), userId);
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(folderId);
+      }
+
+      // Private Study Files & Links
+      match /studyFiles/{fileId} {
+        allow get: if isOwner(userId) && isValidId(fileId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(fileId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'folderName', 'title', 'fileType', 'uriOrUrl', 'localPath', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'folderName', 'title', 'fileType', 'uriOrUrl', 'localPath', 'createdAt'
+                         ]) &&
+                         isValidStudyFile(incoming(), userId);
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(fileId);
+      }
+    }
+
+    // --- CONNECT COMMUNITY DOUBTS & SOLUTIONS ---
+    match /doubts/{doubtId} {
+      allow get: if isSignedIn() && isValidId(doubtId);
+      allow list: if isSignedIn();
+
+      allow create: if isSignedIn() &&
+                       isValidId(doubtId) &&
+                       incoming().keys().hasAll([
+                         'authorId', 'authorName', 'subject', 'topic', 'description',
+                         'photoPreset', 'photoLocalPath', 'videoLabel', 'solved', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'authorId', 'authorName', 'authorStreak', 'authorClass', 'subject', 'topic',
+                         'description', 'photoPreset', 'photoLocalPath', 'videoLabel',
+                         'upvoterIds', 'solved', 'createdAt', 'updatedAt'
+                       ]) &&
+                       (!('upvoterIds' in incoming()) || incoming().upvoterIds.size() == 0) &&
+                       isValidStudyDoubt(incoming(), request.auth.uid);
+
+      allow update: if isSignedIn() &&
+                       isValidId(doubtId) &&
+                       isValidStudyDoubt(incoming(), existing().authorId) &&
+                       incoming().authorId == existing().authorId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (
+                           existing().authorId == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['solved', 'updatedAt'])
+                         ) ||
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['upvoterIds', 'updatedAt']) &&
+                           isValidSelfUpvoteChange(
+                             ('upvoterIds' in existing() ? existing().upvoterIds : []),
+                             incoming().upvoterIds,
+                             request.auth.uid
+                           )
+                         )
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidId(doubtId) &&
+                       existing().authorId == request.auth.uid;
+    }
+
+    match /doubtSolutions/{solutionId} {
+      allow get: if isSignedIn() && isValidId(solutionId);
+      allow list: if isSignedIn();
+
+      allow create: if isSignedIn() &&
+                       isValidId(solutionId) &&
+                       incoming().keys().hasAll([
+                         'doubtId', 'authorId', 'authorName', 'text', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'doubtId', 'authorId', 'authorName', 'text',
+                         'photoLocalPath', 'videoLabel', 'createdAt'
+                       ]) &&
+                       isValidDoubtSolution(incoming(), request.auth.uid);
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() &&
+                       isValidId(solutionId) &&
+                       existing().authorId == request.auth.uid;
+    }
+
+    // --- CONNECT PEER DIRECTORY (NON-PII) ---
+    match /connectPeers/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn();
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'studentClass', 'targetExam', 'streak', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'studentClass', 'targetExam', 'streak', 'updatedAt'
+                       ]) &&
+                       isValidConnectPeer(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidConnectPeer(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'studentClass', 'targetExam', 'streak', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    // --- CONNECT PEER DOUBT SOLVE REQUESTS ---
+    match /doubtRequests/{requestId} {
+      allow get: if isSignedIn() &&
+                    isValidId(requestId) &&
+                    (existing().senderId == request.auth.uid || existing().recipientId == request.auth.uid);
+
+      allow list: if isSignedIn() &&
+                     (existing().senderId == request.auth.uid || existing().recipientId == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+                       isValidId(requestId) &&
+                       incoming().keys().hasAll([
+                         'doubtId', 'doubtSubject', 'doubtTopic', 'doubtDescription',
+                         'senderId', 'senderName', 'recipientId', 'recipientName',
+                         'note', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'doubtId', 'doubtSubject', 'doubtTopic', 'doubtDescription',
+                         'senderId', 'senderName', 'recipientId', 'recipientName',
+                         'note', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().status == 'PENDING' &&
+                       isValidDoubtRequest(incoming(), request.auth.uid) &&
+                       exists(/databases/$(database)/documents/doubts/$(incoming().doubtId)) &&
+                       get(/databases/$(database)/documents/doubts/$(incoming().doubtId)).data.authorId == request.auth.uid;
+
+      allow update: if isSignedIn() &&
+                       isValidId(requestId) &&
+                       isValidDoubtRequest(incoming(), existing().senderId) &&
+                       incoming().senderId == existing().senderId &&
+                       incoming().recipientId == existing().recipientId &&
+                       incoming().doubtId == existing().doubtId &&
+                       incoming().createdAt == existing().createdAt &&
+                       existing().status != 'DECLINED' &&
+                       existing().status != 'SOLVED' &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                       (
+                         (
+                           existing().recipientId == request.auth.uid &&
+                           incoming().status in ['ACCEPTED', 'DECLINED', 'SOLVED']
+                         ) ||
+                         (
+                           existing().senderId == request.auth.uid &&
+                           incoming().status == 'SOLVED'
+                         )
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidId(requestId) &&
+                       (existing().senderId == request.auth.uid || existing().recipientId == request.auth.uid);
+    }
+  }
+}
