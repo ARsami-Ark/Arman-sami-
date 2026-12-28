@@ -229,28 +229,15 @@
     <!-- Study Bell Daily Goals -->
     <string name="goals_card_title">Today\'s Study Goals</string>
     <string name="goals_add_button">Add Goal</string>
-    <string name="goals_attach_button">Add</string>
-    <string name="goals_progress_pending">%1$d/%2$d Goals Done — Complete all to ring the bell automatically!</string>
-    <string name="goals_progress_completed">%1$d/%2$d Goals Done — Bell rang &amp; today\'s streak locked!</string>
-    <string name="goals_empty_hint">Tap "+ Add Goal" to add your daily study goals. Complete every goal and the bell below will ring automatically to mark today complete!</string>
+    <string name="goals_progress_pending">%1$d/%2$d Goals Done — Complete all to lock today\'s streak!</string>
+    <string name="goals_progress_completed">%1$d/%2$d Goals Done — Today\'s streak locked!</string>
+    <string name="goals_empty_hint">Add daily recurring study goals (e.g. "2 hrs Physics", "Revise Notes"). Tick off all goals to automatically complete today\'s streak!</string>
     <string name="dialog_add_goal_title">Add Daily Study Goal</string>
     <string name="placeholder_goal_title">e.g. 2 hrs Physics, Revise Notes</string>
     <string name="goals_quick_suggestions">Quick ideas:</string>
     <string name="cd_toggle_goal">Toggle daily goal completion</string>
     <string name="cd_delete_goal">Delete daily goal</string>
-    <string name="msg_goals_streak_unlocked">All daily goals done! Today\'s bell rang &amp; streak locked!</string>
-    <string name="goal_attach_dialog_title">Add Goal Material</string>
-    <string name="goal_attach_pdf_doc">PDF / Document</string>
-    <string name="goal_attach_pdf_doc_sub">Attach notes, worksheets, or PDFs</string>
-    <string name="goal_attach_photo">Photo / Image</string>
-    <string name="goal_attach_photo_sub">Attach textbook pages or screenshots</string>
-    <string name="goal_attach_video">Video Clip</string>
-    <string name="goal_attach_video_sub">Attach a lecture or revision clip</string>
-    <string name="goal_attach_remove">Remove attachment</string>
-    <string name="goal_attach_open_error">Unable to open this file on your device.</string>
-    <string name="bell_status_waiting_goals">Complete all goals above (%1$d/%2$d) to auto-ring!</string>
-    <string name="bell_status_all_goals_done">All goals done! Today\'s bell rang automatically.</string>
-    <string name="bell_status_add_or_tap">Add goals above or tap the bell to check in.</string>
+    <string name="msg_goals_streak_unlocked">All daily goals done! Today\'s Study Streak locked!</string>
 
     <!-- Home Horizontal Compartments & Open Canvas Countdown -->
     <string name="app_header_subtitle">Global Study, Habit &amp; Peer Learning</string>
@@ -264,8 +251,6 @@
     <string name="block_todo_title">To-Do List</string>
     <string name="block_todo_badge">%1$d tasks</string>
     <string name="block_todo_subtitle">Horizontal Gregorian &amp; Hijri strip with daily tasks</string>
-    <string name="block_daily_goals_title">Daily Goals</string>
-    <string name="block_daily_goals_subtitle">Add goals &amp; attach PDFs, photos, or videos</string>
     <string name="block_calendar_title">Dual Calendar</string>
     <string name="block_notes_folders_title">Notes &amp; Study Folders</string>
     <string name="block_notes_folders_badge">%1$d items</string>
@@ -277,7 +262,7 @@
     <string name="block_notes_subtitle">Organized notes &amp; previous year exam questions</string>
     <string name="block_notes_count_subtitle">%1$d notes • Subjects &amp; PYQs</string>
     <string name="block_goal_streak_title">Goal &amp; Streak</string>
-    <string name="block_goal_streak_subtitle">Daily goals, auto study bell &amp; streak tracker</string>
+    <string name="block_goal_streak_subtitle">Daily goals, study bell &amp; motivation clips</string>
     <string name="block_goal_done_badge">%1$d/%2$d done</string>
     <string name="block_complete_next_goal">+ Complete Next Goal</string>
     <string name="block_quick_check_short">+1 Goal</string>

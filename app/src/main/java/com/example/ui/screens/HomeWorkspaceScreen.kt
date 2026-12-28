@@ -28,7 +28,6 @@ import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.TrackChanges
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -200,21 +199,7 @@ fun HomeWorkspaceScreen(
                 modifier = Modifier.testTag("home_block_calendar")
             )
 
-            // 4. Daily Goals (opens Goal & Streak directly at Add Goals + Attachments)
-            HorizontalCompartmentRow(
-                icon = Icons.Outlined.Flag,
-                iconBg = colors.checkFill,
-                iconTint = colors.emerald,
-                title = stringResource(R.string.block_daily_goals_title),
-                subtitle = stringResource(R.string.block_daily_goals_subtitle),
-                badgeText = goalDoneBadge,
-                badgeBg = colors.checkFill,
-                badgeTint = colors.emerald,
-                onClick = onOpenGoalStreak,
-                modifier = Modifier.testTag("home_block_daily_goals")
-            )
-
-            // 5. Goal & Streak (with quick inline +1 Goal action)
+            // 4. Goal & Streak (with quick inline +1 Goal action)
             HorizontalCompartmentRow(
                 icon = Icons.Outlined.TrackChanges,
                 iconBg = colors.amberSurface,

@@ -16,34 +16,10 @@ private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
-fun hasBundledFirebaseConfig(context: Context): Boolean {
-    val res = context.resources
-    val pkg = context.packageName
-    val appIdRes = res.getIdentifier("google_app_id", "string", pkg)
-    return appIdRes != 0 && runCatching { res.getString(appIdRes).isNotBlank() }.getOrDefault(false)
-}
-
-fun firebaseConfigDiagnostic(context: Context): String? {
-    val res = context.resources
-    val pkg = context.packageName
-    val appIdRes = res.getIdentifier("google_app_id", "string", pkg)
-    if (appIdRes == 0 || runCatching { res.getString(appIdRes).isBlank() }.getOrDefault(true)) {
-        return "google_app_id missing (app/google-services.json was not bundled in this build)."
-    }
-    val clientIdRes = res.getIdentifier("default_web_client_id", "string", pkg)
-    if (clientIdRes == 0 || runCatching { res.getString(clientIdRes).isBlank() }.getOrDefault(true)) {
-        return "default_web_client_id missing (OAuth web client not bundled in this build)."
-    }
-    return null
-}
-
 fun isFirebaseAvailable(context: Context): Boolean = runCatching {
     val appContext = context.applicationContext
     if (FirebaseApp.getApps(appContext).isNotEmpty()) {
         true
-    } else if (!hasBundledFirebaseConfig(appContext)) {
-        Log.w(TAG, "Firebase config missing: google_app_id resource not found in package.")
-        false
     } else {
         FirebaseApp.initializeApp(appContext) != null
     }
