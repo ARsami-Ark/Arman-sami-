@@ -199,7 +199,7 @@ jobs:
               "${LATEST_BT}/aapt2" dump badging "$EXPECTED_APK" | head -n 5
               DUMP_RES="$("${LATEST_BT}/aapt2" dump resources "$EXPECTED_APK" 2>/dev/null || true)"
               for RES_KEY in google_app_id default_web_client_id google_api_key; do
-                if ! printf '%s' "$DUMP_RES" | grep -q "string/${RES_KEY}"; then
+                if ! grep -Fq "string/${RES_KEY}" <<< "$DUMP_RES"; then
                   echo "::error::Missing Firebase resource string/${RES_KEY} in APK! Check app/google-services.json."
                   exit 1
                 fi
