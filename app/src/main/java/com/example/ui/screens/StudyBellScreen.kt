@@ -60,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -68,6 +69,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -104,13 +106,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.example.R
+import com.example.audio.BellSoundPlayer
 import com.example.data.DailyStudyGoalDoc
+import com.example.ui.NoorStudyViewModel
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.theme.NoorStudyThemeTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONObject
 
 data class DayConsistencyItem(
     val dateKey: String,
@@ -141,36 +146,69 @@ private const val HOLD_TO_DRAG_MS = 3000
 private const val PREFS_GOAL_HISTORY = "noorstudy_goal_history"
 private const val PREFS_GOAL_ORDER = "noorstudy_goal_order"
 
-private fun loadCompletedGoalIdsForDate(
+private fun loadCompletedByDate(
     context: Context,
-    userId: String,
-    dateKey: String
-): Set<String> {
+    userId: String
+): Map<String, Set<String>> {
     val prefs = context.applicationContext.getSharedPreferences(PREFS_GOAL_HISTORY, Context.MODE_PRIVATE)
-    val raw = prefs.getString("history_${userId}_$dateKey", null) ?: return emptySet()
-    return runCatching {
-        val arr = JSONArray(raw)
-        buildSet {
-            for (i in 0 until arr.length()) {
-                val id = arr.optString(i)
-                if (id.isNotBlank()) add(id)
+    val result = mutableMapOf<String, Set<String>>()
+
+    // Load unified YYYY-MM-DD -> Set<goalId> map
+    val rawMap = prefs.getString("completed_by_date_$userId", null)
+    if (!rawMap.isNullOrBlank()) {
+        runCatching {
+            val obj = JSONObject(rawMap)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val dateKey = keys.next()
+                val arr = obj.optJSONArray(dateKey) ?: continue
+                result[dateKey] = buildSet {
+                    for (i in 0 until arr.length()) {
+                        val id = arr.optString(i)
+                        if (id.isNotBlank()) add(id)
+                    }
+                }
             }
         }
-    }.getOrDefault(emptySet())
+    }
+
+    // One-time migration of any legacy per-key history_${userId}_$dateKey entries
+    val legacyPrefix = "history_${userId}_"
+    prefs.all.forEach { (k, v) ->
+        if (k.startsWith(legacyPrefix) && v is String) {
+            val dateKey = k.removePrefix(legacyPrefix)
+            if (dateKey.isNotBlank() && dateKey !in result) {
+                runCatching {
+                    val arr = JSONArray(v)
+                    result[dateKey] = buildSet {
+                        for (i in 0 until arr.length()) {
+                            val id = arr.optString(i)
+                            if (id.isNotBlank()) add(id)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return result
 }
 
-private fun saveCompletedGoalIdsForDate(
+private fun saveCompletedByDate(
     context: Context,
     userId: String,
-    dateKey: String,
-    goalIds: Set<String>
+    completedByDate: Map<String, Set<String>>
 ) {
-    val arr = JSONArray()
-    goalIds.forEach(arr::put)
+    val obj = JSONObject()
+    completedByDate.forEach { (dateKey, ids) ->
+        val arr = JSONArray()
+        ids.forEach(arr::put)
+        obj.put(dateKey, arr)
+    }
     context.applicationContext
         .getSharedPreferences(PREFS_GOAL_HISTORY, Context.MODE_PRIVATE)
         .edit()
-        .putString("history_${userId}_$dateKey", arr.toString())
+        .putString("completed_by_date_$userId", obj.toString())
         .apply()
 }
 
@@ -282,25 +320,22 @@ fun StudyBellScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // Automatic local-midnight renewal: only auto-advances when user was on previous "today"
-    var lastKnownToday by remember { mutableStateOf(todayDateKey) }
-    var selectedDateKey by remember { mutableStateOf(todayDateKey) }
-    LaunchedEffect(todayDateKey) {
-        if (todayDateKey.isNotBlank() && todayDateKey != lastKnownToday) {
-            if (selectedDateKey == lastKnownToday) {
-                selectedDateKey = todayDateKey
-            }
-            lastKnownToday = todayDateKey
+    val localBellPlayer = remember { BellSoundPlayer() }
+    DisposableEffect(Unit) {
+        onDispose { localBellPlayer.release() }
+    }
+
+    // Selected date stays STRICTLY locked until user explicitly taps a day chip or "Today"
+    var selectedDateKey by rememberSaveable(currentUserId) { mutableStateOf(todayDateKey) }
+    LaunchedEffect(Unit) {
+        if (selectedDateKey.isBlank() && todayDateKey.isNotBlank()) {
+            selectedDateKey = todayDateKey
         }
     }
 
     val isViewingToday = selectedDateKey == todayDateKey
-    val inspectedDay = remember(last7Days, selectedDateKey) {
-        last7Days.find { it.dateKey == selectedDateKey }
-    }
-    val inspectedDateLabel = inspectedDay?.let { "${it.dayShortName}, ${it.dayOfMonth}" } ?: selectedDateKey
 
-    // Persisted goal ordering (shared list order across Move Up/Down & drag-and-drop)
+    // Persisted goal ordering (shared across Today and all Past Dates)
     var savedGoalOrder by remember(currentUserId) {
         mutableStateOf(loadGoalOrder(context, currentUserId))
     }
@@ -313,31 +348,50 @@ fun StudyBellScreen(
         saveGoalOrder(context, currentUserId, newOrderIds)
     }
 
-    // Keep today's checked goal IDs cached locally for past-day history inspection
+    // Single source of truth: completedByDate["YYYY-MM-DD"] -> Set<goalId>
+    var completedByDate by remember(currentUserId) {
+        mutableStateOf(loadCompletedByDate(context, currentUserId))
+    }
+
+    // Seed Today ONLY if not yet present in completedByDate — never overwrite past dates!
     LaunchedEffect(currentUserId, todayDateKey, dailyGoals) {
-        if (todayDateKey.isNotBlank()) {
+        if (todayDateKey.isNotBlank() && todayDateKey !in completedByDate && dailyGoals.isNotEmpty()) {
             val doneToday = dailyGoals
                 .filter { it.completedDateKey == todayDateKey }
                 .map { it.id }
                 .toSet()
-            saveCompletedGoalIdsForDate(context, currentUserId, todayDateKey, doneToday)
+            if (doneToday.isNotEmpty()) {
+                val seeded = completedByDate + (todayDateKey to doneToday)
+                completedByDate = seeded
+                saveCompletedByDate(context, currentUserId, seeded)
+            }
         }
     }
 
-    // Reactive per-date checked set for past dates (never snaps back to Today!)
-    var pastCheckedIds by remember(currentUserId, selectedDateKey) {
-        mutableStateOf(
-            if (isViewingToday) emptySet()
-            else loadCompletedGoalIdsForDate(context, currentUserId, selectedDateKey)
-        )
-    }
-
-    val checkedIdsForSelectedDate = remember(isViewingToday, dailyGoals, todayDateKey, pastCheckedIds) {
-        if (isViewingToday) {
-            dailyGoals.filter { it.completedDateKey == todayDateKey }.map { it.id }.toSet()
+    // Recalculate Current Streak, Best Streak, Total Days & Last 7 Days strictly from completedByDate
+    val completedDateKeys = remember(completedByDate, orderedGoals) {
+        if (orderedGoals.isEmpty()) {
+            emptySet()
         } else {
-            pastCheckedIds
+            completedByDate.entries
+                .filter { (_, ids) -> orderedGoals.all { it.id in ids } }
+                .map { it.key }
+                .toSet()
         }
+    }
+    val computedStreakStats = remember(completedDateKeys, todayDateKey) {
+        NoorStudyViewModel.computeStreakStats(completedDateKeys, System.currentTimeMillis())
+    }
+    val displayLast7Days = remember(computedStreakStats, last7Days) {
+        if (computedStreakStats.last7Days.isNotEmpty()) computedStreakStats.last7Days else last7Days
+    }
+    val inspectedDay = remember(displayLast7Days, selectedDateKey) {
+        displayLast7Days.find { it.dateKey == selectedDateKey }
+    }
+    val inspectedDateLabel = inspectedDay?.let { "${it.dayShortName}, ${it.dayOfMonth}" } ?: selectedDateKey
+
+    val checkedIdsForSelectedDate = remember(completedByDate, selectedDateKey) {
+        completedByDate[selectedDateKey].orEmpty()
     }
 
     var showAddGoalDialog by remember { mutableStateOf(false) }
@@ -406,7 +460,7 @@ fun StudyBellScreen(
         orderedGoals.count { it.id in checkedIdsForSelectedDate }
     }
     val allGoalsDoneForDate = totalGoals > 0 && completedGoalsCount == totalGoals
-    val displayCompleted = if (isViewingToday) isTappedToday else (inspectedDay?.isCompleted == true)
+    val displayCompleted = selectedDateKey in completedDateKeys
 
     // Energetic auto-ring animation matching HTML @keyframes loudBellRing (1000ms, ±24°, 1.14x)
     // + horizontal locked nudge when tapping an incomplete bell (320ms)
@@ -484,50 +538,75 @@ fun StudyBellScreen(
     }
 
     fun handleToggleGoalForSelectedDate(goal: DailyStudyGoalDoc) {
-        if (isViewingToday) {
-            val wasChecked = goal.completedDateKey == todayDateKey
-            onToggleDailyGoal(goal)
-            // Strict goal-only: if unchecking a goal on a completed Today, unmark Today too
-            if (wasChecked && isTappedToday) {
-                onToggleCheckInDate(todayDateKey)
-            }
-        } else {
-            // Stay pinned on past date! Never snap back to Today.
-            val currentSet = pastCheckedIds
-            val nextSet = if (goal.id in currentSet) currentSet - goal.id else currentSet + goal.id
-            pastCheckedIds = nextSet
-            saveCompletedGoalIdsForDate(context, currentUserId, selectedDateKey, nextSet)
+        val targetDateKey = selectedDateKey
+        if (targetDateKey.isBlank()) return
 
-            val allNowDone = orderedGoals.isNotEmpty() && orderedGoals.all { it.id in nextSet }
-            val wasDateCompleted = inspectedDay?.isCompleted == true
-            if (allNowDone && !wasDateCompleted) {
-                // Auto-mark this past date complete (ViewModel plays loud 3-strike metallic bell)
-                onToggleCheckInDate(selectedDateKey)
+        val currentSet = completedByDate[targetDateKey].orEmpty()
+        val wasDateComplete = orderedGoals.isNotEmpty() && orderedGoals.all { it.id in currentSet }
+        val isNowChecked = goal.id !in currentSet
+        val nextSet = if (isNowChecked) currentSet + goal.id else currentSet - goal.id
+
+        // Update ONLY completedByDate[selectedDateKey]; all other dates stay 100% untouched!
+        val updatedMap = completedByDate.toMutableMap().apply {
+            put(targetDateKey, nextSet)
+        }
+        completedByDate = updatedMap
+        saveCompletedByDate(context, currentUserId, updatedMap)
+
+        val isNowDateComplete = orderedGoals.isNotEmpty() && orderedGoals.all { it.id in nextSet }
+        val wasRepoDayCompleted = last7Days.find { it.dateKey == targetDateKey }?.isCompleted == true
+
+        // Clean acoustic audio feedback:
+        // - Soft single-note chime when checking off an individual goal (not finishing the day)
+        // - Pure 2-strike acoustic bell ONLY when selectedDateKey transitions incomplete -> 100% complete
+        if (!wasDateComplete && isNowDateComplete) {
+            if (soundEnabled) localBellPlayer.playChime()
+            if (targetDateKey != todayDateKey) {
                 Toast.makeText(
                     context,
                     context.getString(R.string.bell_past_day_completed_toast, inspectedDateLabel),
                     Toast.LENGTH_SHORT
                 ).show()
-            } else if (!allNowDone && wasDateCompleted) {
-                // Strict goal-only: unchecking a goal unmarks the past date
-                onToggleCheckInDate(selectedDateKey)
+            }
+        } else if (isNowChecked && !isNowDateComplete && soundEnabled) {
+            localBellPlayer.playTickChime()
+        }
+
+        // Sync ONLY targetDateKey to repository — NEVER touch Today when viewing a past date!
+        if (targetDateKey == todayDateKey) {
+            onToggleDailyGoal(goal)
+            if (wasDateComplete && !isNowDateComplete && isTappedToday) {
+                onToggleCheckInDate(todayDateKey)
+            }
+        } else {
+            if (isNowDateComplete != wasRepoDayCompleted) {
+                onToggleCheckInDate(targetDateKey)
             }
         }
     }
 
     fun handleBellTap() {
+        val targetDateKey = selectedDateKey
         if (displayCompleted) {
-            // STRICT UNDO: Uncheck all goals for selectedDate, remove completion, recalculate streaks, stay on selectedDate!
-            if (isViewingToday) {
+            // STRICT UNDO for selectedDateKey ONLY — stay locked on selectedDateKey!
+            val updatedMap = completedByDate.toMutableMap().apply {
+                put(targetDateKey, emptySet())
+            }
+            completedByDate = updatedMap
+            saveCompletedByDate(context, currentUserId, updatedMap)
+
+            val wasRepoDayCompleted = last7Days.find { it.dateKey == targetDateKey }?.isCompleted == true
+            if (targetDateKey == todayDateKey) {
                 orderedGoals
                     .filter { it.completedDateKey == todayDateKey }
                     .forEach { goal -> onToggleDailyGoal(goal) }
-                saveCompletedGoalIdsForDate(context, currentUserId, todayDateKey, emptySet())
-                onToggleCheckInDate(todayDateKey)
+                if (isTappedToday) {
+                    onToggleCheckInDate(todayDateKey)
+                }
             } else {
-                pastCheckedIds = emptySet()
-                saveCompletedGoalIdsForDate(context, currentUserId, selectedDateKey, emptySet())
-                onToggleCheckInDate(selectedDateKey)
+                if (wasRepoDayCompleted) {
+                    onToggleCheckInDate(targetDateKey)
+                }
             }
             Toast.makeText(
                 context,
@@ -813,7 +892,7 @@ fun StudyBellScreen(
             ) {
                 PastelStatTile(
                     label = stringResource(R.string.streak_mini_current),
-                    value = currentStreak.toString(),
+                    value = computedStreakStats.currentStreak.toString(),
                     bgColor = AmberSoft,
                     borderColor = AmberBorder,
                     valueColor = AmberText,
@@ -823,7 +902,7 @@ fun StudyBellScreen(
                 )
                 PastelStatTile(
                     label = stringResource(R.string.streak_mini_best),
-                    value = bestStreak.toString(),
+                    value = computedStreakStats.bestStreak.toString(),
                     bgColor = colors.goldBadgeFill,
                     borderColor = colors.goldBadgeBorder,
                     valueColor = colors.goldBright,
@@ -833,7 +912,7 @@ fun StudyBellScreen(
                 )
                 PastelStatTile(
                     label = stringResource(R.string.streak_mini_total),
-                    value = totalDays.toString(),
+                    value = computedStreakStats.totalDays.toString(),
                     bgColor = EmeraldSoft,
                     borderColor = EmeraldBorder,
                     valueColor = EmeraldDark,
@@ -881,7 +960,7 @@ fun StudyBellScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                last7Days.forEach { day ->
+                displayLast7Days.forEach { day ->
                     DayInspectChip(
                         day = day,
                         isSelected = day.dateKey == selectedDateKey,
@@ -918,6 +997,9 @@ fun StudyBellScreen(
                     currentMap = attachmentsByGoal
                 )
                 applyNewGoalOrder(savedGoalOrder.filterNot { it == id })
+                val cleanedHistory = completedByDate.mapValues { (_, ids) -> ids - id }
+                completedByDate = cleanedHistory
+                saveCompletedByDate(context, currentUserId, cleanedHistory)
                 onDeleteDailyGoal(id)
             }
         )
@@ -1297,8 +1379,10 @@ private fun GoalsTopCard(
                             val press = PressInteraction.Press(down.position)
                             rowInteraction.tryEmit(press)
 
+                            val downTimeMs = System.currentTimeMillis()
                             var anchorY = downY
                             var dragActivated = false
+                            var holdOrDragHappened = false
                             var canceledForScroll = false
                             var workingIds = goalsSnapshot.map { it.id }.toMutableList()
 
@@ -1306,14 +1390,24 @@ private fun GoalsTopCard(
                                 scope.launch {
                                     holdingGoalId = hitGoal.id
                                     activeHoldProgress.snapTo(0f)
-                                    activeHoldProgress.animateTo(
-                                        targetValue = 1f,
-                                        animationSpec = tween(
-                                            durationMillis = HOLD_TO_DRAG_MS,
-                                            easing = LinearEasing
+                                    // Mark hold started after 280ms so partial holds never accidentally toggle checkboxes
+                                    val markHoldJob = launch {
+                                        kotlinx.coroutines.delay(280L)
+                                        holdOrDragHappened = true
+                                    }
+                                    try {
+                                        activeHoldProgress.animateTo(
+                                            targetValue = 1f,
+                                            animationSpec = tween(
+                                                durationMillis = HOLD_TO_DRAG_MS,
+                                                easing = LinearEasing
+                                            )
                                         )
-                                    )
+                                    } finally {
+                                        markHoldJob.cancel()
+                                    }
                                     // Completed full 3-second hold: unlock 1:1 live-swap drag
+                                    holdOrDragHappened = true
                                     dragActivated = true
                                     workingIds = latestGoals.map { it.id }.toMutableList()
                                     holdingGoalId = null
@@ -1334,14 +1428,19 @@ private fun GoalsTopCard(
 
                                     if (change.changedToUpIgnoreConsumed() || !change.pressed) {
                                         holdJob?.cancel()
-                                        if (dragActivated) {
+                                        val elapsedMs = System.currentTimeMillis() - downTimeMs
+                                        if (dragActivated || holdOrDragHappened) {
+                                            // Suppress click event completely after ANY hold or drag!
+                                            change.consume()
                                             draggingGoalId = null
                                             dragOffsetY = 0f
+                                            if (holdingGoalId == hitGoal.id) holdingGoalId = null
+                                            scope.launch { activeHoldProgress.snapTo(0f) }
                                             rowInteraction.tryEmit(PressInteraction.Cancel(press))
                                         } else {
                                             if (holdingGoalId == hitGoal.id) holdingGoalId = null
                                             scope.launch { activeHoldProgress.snapTo(0f) }
-                                            if (!canceledForScroll && !change.isConsumed) {
+                                            if (!canceledForScroll && !change.isConsumed && elapsedMs < 350L) {
                                                 rowInteraction.tryEmit(PressInteraction.Release(press))
                                                 val currentGoal = latestGoals.firstOrNull { it.id == hitGoal.id }
                                                 if (currentGoal != null) latestOnToggleGoal(currentGoal)

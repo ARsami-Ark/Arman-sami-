@@ -5,6 +5,7 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -12,110 +13,54 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.sin
-import kotlin.math.tanh
 
 /**
- * Synthesizes a loud, clear, 3-strike celebratory metallic bell ring
- * with harmonic/inharmonic bell overtones and dynamic range compression
- * for high perceived loudness without clipping or distortion.
+ * Pure sine-wave acoustic bell synthesizer with zero clipping or overdrive:
+ * - playChime(): Two crisp, clean resonant bell strikes (1046.5 Hz fundamental +
+ *   2093 Hz soft octave at 0.25 + 3136 Hz faint shimmer at 0.10), struck 240 ms
+ *   apart with a 5 ms attack and 1.4 s exponential decay, gently limited below 0.75 peak.
+ * - playTickChime(): Soft single-note chime when checking off an individual goal.
  */
 class BellSoundPlayer {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var activeJob: Job? = null
+    @Volatile
+    private var activeTrack: AudioTrack? = null
 
     fun playChime() {
-        scope.launch {
+        val now = System.currentTimeMillis()
+        synchronized(Companion) {
+            if (now - lastChimeStartedAtMs < CHIME_DEBOUNCE_MS) return
+            lastChimeStartedAtMs = now
+        }
+        playSynthesized { generateCompletionBellPcm() }
+    }
+
+    fun playTickChime() {
+        playSynthesized { generateSingleTickChimePcm() }
+    }
+
+    fun release() {
+        activeJob?.cancel()
+        activeJob = null
+        releaseActiveTrack()
+    }
+
+    private fun releaseActiveTrack() {
+        val track = activeTrack
+        activeTrack = null
+        if (track != null) {
+            runCatching { track.stop() }
+            runCatching { track.release() }
+        }
+    }
+
+    private fun playSynthesized(generator: () -> ShortArray) {
+        activeJob?.cancel()
+        releaseActiveTrack()
+        activeJob = scope.launch {
             runCatching {
-                val sampleRate = 44100
-                val totalDurationSec = 2.6
-                val totalSamples = (sampleRate * totalDurationSec).toInt()
-                val mix = DoubleArray(totalSamples)
-
-                // Three bright celebratory metallic bell strikes (rising slightly in brightness)
-                data class BellStrike(
-                    val startSec: Double,
-                    val fundamentalHz: Double,
-                    val gain: Double,
-                    val decaySec: Double
-                )
-
-                val strikes = listOf(
-                    BellStrike(startSec = 0.00, fundamentalHz = 880.0, gain = 1.00, decaySec = 0.95),
-                    BellStrike(startSec = 0.36, fundamentalHz = 1046.5, gain = 1.05, decaySec = 1.05),
-                    BellStrike(startSec = 0.74, fundamentalHz = 1318.5, gain = 1.20, decaySec = 1.55)
-                )
-
-                // Classic metallic bell partial ratios & relative amplitudes
-                val partials = listOf(
-                    Triple(1.00, 1.00, 1.00), // Fundamental
-                    Triple(2.00, 0.55, 0.80), // Octave
-                    Triple(2.76, 0.42, 0.62), // Metallic minor third overtone
-                    Triple(4.07, 0.28, 0.42), // Shimmer upper partial
-                    Triple(5.40, 0.16, 0.28)  // Crisp strike transient
-                )
-
-                val attackSec = 0.003
-
-                for (strike in strikes) {
-                    val startIdx = (strike.startSec * sampleRate).toInt()
-                    val endIdx = ((strike.startSec + strike.decaySec * 2.2) * sampleRate)
-                        .toInt()
-                        .coerceAtMost(totalSamples)
-
-                    for (i in startIdx until endIdx) {
-                        val t = (i - startIdx).toDouble() / sampleRate
-                        val attack = if (t < attackSec) t / attackSec else 1.0
-                        var sample = 0.0
-                        for ((ratio, amp, decayFactor) in partials) {
-                            val freq = strike.fundamentalHz * ratio
-                            val env = exp(-t / (strike.decaySec * decayFactor))
-                            sample += sin(2.0 * PI * freq * t) * amp * env
-                        }
-                        // Add a tiny bright metallic clapper transient at the strike onset
-                        val clapper = if (t < 0.015) {
-                            sin(2.0 * PI * (strike.fundamentalHz * 6.2) * t) * exp(-t / 0.004) * 0.25
-                        } else {
-                            0.0
-                        }
-                        mix[i] += (sample + clapper) * attack * strike.gain
-                    }
-                }
-
-                // Soft-knee dynamic range compressor (similar to DynamicsCompressorNode)
-                // followed by peak normalization to maximize loudness without distortion.
-                val compressed = DoubleArray(totalSamples)
-                val threshold = 0.55
-                val ratio = 6.0
-                val makeUpGain = 1.65
-                var maxAbs = 0.0001
-
-                for (i in 0 until totalSamples) {
-                    val driven = mix[i] * 0.82
-                    val absVal = abs(driven)
-                    val out = if (absVal > threshold) {
-                        val over = absVal - threshold
-                        val compAbs = threshold + (over / ratio)
-                        if (driven >= 0.0) compAbs else -compAbs
-                    } else {
-                        driven
-                    }
-                    // Smooth limiter via tanh saturation to guarantee zero harsh digital clipping
-                    val limited = tanh(out * makeUpGain)
-                    compressed[i] = limited
-                    val a = abs(limited)
-                    if (a > maxAbs) maxAbs = a
-                }
-
-                val targetPeak = 0.97
-                val scale = targetPeak / maxAbs
-                val pcm = ShortArray(totalSamples)
-                for (i in 0 until totalSamples) {
-                    pcm[i] = (compressed[i] * scale * Short.MAX_VALUE)
-                        .toInt()
-                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                        .toShort()
-                }
-
-                val bufferSizeBytes = pcm.size * 2
+                val pcm = generator()
                 val audioTrack = AudioTrack.Builder()
                     .setAudioAttributes(
                         AudioAttributes.Builder()
@@ -126,22 +71,126 @@ class BellSoundPlayer {
                     .setAudioFormat(
                         AudioFormat.Builder()
                             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setSampleRate(sampleRate)
+                            .setSampleRate(SAMPLE_RATE)
                             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                             .build()
                     )
-                    .setBufferSizeInBytes(bufferSizeBytes)
+                    .setBufferSizeInBytes(pcm.size * 2)
                     .setTransferMode(AudioTrack.MODE_STATIC)
                     .build()
 
+                activeTrack = audioTrack
                 audioTrack.setVolume(AudioTrack.getMaxVolume())
                 audioTrack.write(pcm, 0, pcm.size)
                 audioTrack.play()
-                delay(((totalDurationSec + 0.15) * 1000).toLong())
-                runCatching {
-                    audioTrack.stop()
-                    audioTrack.release()
+
+                val durationMs = ((pcm.size.toDouble() / SAMPLE_RATE) * 1000.0).toLong() + 120L
+                delay(durationMs)
+                if (activeTrack === audioTrack) {
+                    releaseActiveTrack()
+                } else {
+                    runCatching { audioTrack.stop() }
+                    runCatching { audioTrack.release() }
                 }
+            }
+        }
+    }
+
+    companion object {
+        internal const val SAMPLE_RATE = 44100
+        private const val CHIME_DEBOUNCE_MS = 900L
+        @Volatile
+        private var lastChimeStartedAtMs = 0L
+
+        internal fun generateCompletionBellPcm(): ShortArray {
+            val totalDurationSec = 1.95
+            val totalSamples = (SAMPLE_RATE * totalDurationSec).toInt()
+            val mix = DoubleArray(totalSamples)
+
+            // Two crisp resonant strikes, 240ms apart, pure sine waves ONLY
+            val strikeOffsetsSec = doubleArrayOf(0.0, 0.24)
+            val fundamentalHz = 1046.5 // C6
+            val octaveHz = 2093.0      // C7
+            val shimmerHz = 3136.0     // G7
+
+            val attackSec = 0.005 // Smooth 5ms linear attack (zero click/pop)
+            val decaySec = 1.40   // Smooth 1.4s acoustic exponential decay
+            val octaveDecaySec = 1.00
+            val shimmerDecaySec = 0.65
+
+            for (startSec in strikeOffsetsSec) {
+                val startIdx = (startSec * SAMPLE_RATE).toInt()
+                for (i in startIdx until totalSamples) {
+                    val t = (i - startIdx).toDouble() / SAMPLE_RATE
+                    val attack = if (t < attackSec) t / attackSec else 1.0
+
+                    val fundamental = sin(2.0 * PI * fundamentalHz * t) * exp(-t / (decaySec * 0.36))
+                    val octave = sin(2.0 * PI * octaveHz * t) * 0.25 * exp(-t / (octaveDecaySec * 0.32))
+                    val shimmer = sin(2.0 * PI * shimmerHz * t) * 0.10 * exp(-t / (shimmerDecaySec * 0.28))
+
+                    mix[i] += (fundamental + octave + shimmer) * attack
+                }
+            }
+
+            // Gentle 30ms fade-out tail so audio ends cleanly at zero
+            val fadeOutSamples = (0.030 * SAMPLE_RATE).toInt()
+            for (i in (totalSamples - fadeOutSamples).coerceAtLeast(0) until totalSamples) {
+                val ratio = (totalSamples - i).toDouble() / fadeOutSamples.toDouble()
+                mix[i] *= ratio.coerceIn(0.0, 1.0)
+            }
+
+            // Pure linear limiting: keep total summed peak strictly below 0.75 (zero clipping!)
+            var maxAbs = 0.0001
+            for (s in mix) {
+                val a = abs(s)
+                if (a > maxAbs) maxAbs = a
+            }
+            val targetPeak = 0.72
+            val gain = targetPeak / maxAbs
+
+            return ShortArray(totalSamples) { i ->
+                (mix[i] * gain * Short.MAX_VALUE)
+                    .toInt()
+                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    .toShort()
+            }
+        }
+
+        internal fun generateSingleTickChimePcm(): ShortArray {
+            val totalDurationSec = 0.28
+            val totalSamples = (SAMPLE_RATE * totalDurationSec).toInt()
+            val mix = DoubleArray(totalSamples)
+
+            val attackSec = 0.005
+            val decaySec = 0.16
+            for (i in 0 until totalSamples) {
+                val t = i.toDouble() / SAMPLE_RATE
+                val attack = if (t < attackSec) t / attackSec else 1.0
+                val env = exp(-t / (decaySec * 0.45))
+                val note = sin(2.0 * PI * 880.0 * t) * 0.88 +
+                    sin(2.0 * PI * 1760.0 * t) * 0.12
+                mix[i] = note * attack * env
+            }
+
+            val fadeOutSamples = (0.020 * SAMPLE_RATE).toInt()
+            for (i in (totalSamples - fadeOutSamples).coerceAtLeast(0) until totalSamples) {
+                val ratio = (totalSamples - i).toDouble() / fadeOutSamples.toDouble()
+                mix[i] *= ratio.coerceIn(0.0, 1.0)
+            }
+
+            var maxAbs = 0.0001
+            for (s in mix) {
+                val a = abs(s)
+                if (a > maxAbs) maxAbs = a
+            }
+            val targetPeak = 0.28
+            val gain = targetPeak / maxAbs
+
+            return ShortArray(totalSamples) { i ->
+                (mix[i] * gain * Short.MAX_VALUE)
+                    .toInt()
+                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    .toShort()
             }
         }
     }

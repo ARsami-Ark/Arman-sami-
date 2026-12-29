@@ -133,4 +133,17 @@ class ExampleUnitTest {
         val header = com.example.util.HijriCalendar.formatHijriMonthHeader(2026, 3, dayOffset = 0)
         assertTrue(header.contains("1447 AH"))
     }
+
+    @Test
+    fun bellSoundPlayer_staysBelowPeakLimitWithoutClipping() {
+        val bellPcm = com.example.audio.BellSoundPlayer.generateCompletionBellPcm()
+        assertTrue(bellPcm.isNotEmpty())
+        val bellPeak = bellPcm.maxOf { kotlin.math.abs(it.toInt()) }.toDouble() / Short.MAX_VALUE.toDouble()
+        assertTrue("Expected clean bell peak in 0.50..0.74, got $bellPeak", bellPeak in 0.50..0.74)
+
+        val tickPcm = com.example.audio.BellSoundPlayer.generateSingleTickChimePcm()
+        assertTrue(tickPcm.isNotEmpty())
+        val tickPeak = tickPcm.maxOf { kotlin.math.abs(it.toInt()) }.toDouble() / Short.MAX_VALUE.toDouble()
+        assertTrue("Expected soft tick peak in 0.15..0.35, got $tickPeak", tickPeak in 0.15..0.35)
+    }
 }
