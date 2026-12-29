@@ -27,6 +27,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PictureAsPdf
@@ -34,10 +37,14 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -259,6 +266,192 @@ fun openGoalDocument(context: Context, attachment: GoalAttachment) {
     }.onFailure {
         Toast.makeText(context, context.getString(R.string.folders_open_error), Toast.LENGTH_SHORT).show()
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun GoalAttachmentsSheet(
+    goalTitle: String,
+    attachments: List<GoalAttachment>,
+    onDismiss: () -> Unit,
+    onAddClick: () -> Unit,
+    onOpenAttachment: (GoalAttachment) -> Unit,
+    onRemoveAttachment: (GoalAttachment) -> Unit
+) {
+    val colors = NoorStudyThemeTokens.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.cardSurface,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp)
+                .testTag("goal_attachments_sheet"),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.goals_sheet_title),
+                        color = colors.textPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = goalTitle,
+                        color = colors.textSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.gold)
+                        .clickable(onClick = onAddClick)
+                        .defaultMinSize(minHeight = 38.dp)
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                        .testTag("goal_sheet_add_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = null,
+                        tint = colors.textOnGold,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.goals_attach_button),
+                        color = colors.textOnGold,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            HorizontalDivider(thickness = 1.dp, color = colors.cardBorder)
+
+            if (attachments.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(colors.deepInset)
+                        .border(1.dp, colors.insetBorder, RoundedCornerShape(16.dp))
+                        .padding(vertical = 26.dp, horizontal = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AttachFile,
+                        contentDescription = null,
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.goals_sheet_empty),
+                        color = colors.textSecondary,
+                        fontSize = 12.5.sp,
+                        textAlign = TextAlign.Center,
+                        lineHeight = 18.sp
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    attachments.forEach { attachment ->
+                        GoalAttachmentCard(
+                            attachment = attachment,
+                            onOpen = { onOpenAttachment(attachment) },
+                            onRemove = { onRemoveAttachment(attachment) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ConfirmDeleteGoalDialog(
+    goalTitle: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    val colors = NoorStudyThemeTokens.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.cardSurface,
+        shape = RoundedCornerShape(22.dp),
+        icon = {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(colors.dangerSoft),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.DeleteOutline,
+                    contentDescription = null,
+                    tint = colors.danger,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        },
+        title = {
+            Text(
+                text = stringResource(R.string.dialog_delete_goal_title),
+                color = colors.textPrimary,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.ExtraBold,
+                textAlign = TextAlign.Center
+            )
+        },
+        text = {
+            Text(
+                text = stringResource(R.string.dialog_delete_goal_desc, goalTitle),
+                color = colors.textSecondary,
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center,
+                lineHeight = 18.sp
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                modifier = Modifier.testTag("dialog_delete_goal_confirm")
+            ) {
+                Text(
+                    text = stringResource(R.string.action_delete),
+                    color = colors.danger,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(
+                    text = stringResource(R.string.action_cancel),
+                    color = colors.textSecondary
+                )
+            }
+        }
+    )
 }
 
 @Composable
