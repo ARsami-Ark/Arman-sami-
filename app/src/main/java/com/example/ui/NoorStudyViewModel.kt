@@ -441,6 +441,10 @@ class NoorStudyViewModel(
     fun ringStudyBell() {
         viewModelScope.launch {
             val todayKey = formatDateKey(System.currentTimeMillis())
+            val goals = uiState.value.dailyStudyGoals
+            if (goals.isEmpty() || !goals.all { it.completedDateKey == todayKey }) {
+                return@launch
+            }
             repository.recordStudyCheckIn(todayKey)
                 .onSuccess { newlyRecorded ->
                     if (newlyRecorded && uiState.value.soundEnabled) {
@@ -457,9 +461,11 @@ class NoorStudyViewModel(
         viewModelScope.launch {
             val todayKey = formatDateKey(System.currentTimeMillis())
             val goals = uiState.value.dailyStudyGoals
+            if (goals.isEmpty()) {
+                return@launch
+            }
             val nextGoal = goals.firstOrNull { it.completedDateKey != todayKey }
             if (nextGoal == null) {
-                ringStudyBell()
                 return@launch
             }
             repository.setDailyStudyGoalCompletedDate(nextGoal.id, todayKey)

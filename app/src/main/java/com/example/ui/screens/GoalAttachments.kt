@@ -455,6 +455,74 @@ fun ConfirmDeleteGoalDialog(
 }
 
 @Composable
+fun ConfirmDeleteAttachmentDialog(
+    attachmentName: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    val colors = NoorStudyThemeTokens.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.cardSurface,
+        shape = RoundedCornerShape(22.dp),
+        icon = {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(colors.dangerSoft),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.DeleteOutline,
+                    contentDescription = null,
+                    tint = colors.danger,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        },
+        title = {
+            Text(
+                text = stringResource(R.string.dialog_delete_attachment_title),
+                color = colors.textPrimary,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.ExtraBold,
+                textAlign = TextAlign.Center
+            )
+        },
+        text = {
+            Text(
+                text = stringResource(R.string.dialog_delete_attachment_desc, attachmentName),
+                color = colors.textSecondary,
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center,
+                lineHeight = 18.sp
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                modifier = Modifier.testTag("dialog_delete_attachment_confirm")
+            ) {
+                Text(
+                    text = stringResource(R.string.action_delete),
+                    color = colors.danger,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(
+                    text = stringResource(R.string.action_cancel),
+                    color = colors.textSecondary
+                )
+            }
+        }
+    )
+}
+
+@Composable
 fun GoalAttachmentPickerDialog(
     goalTitle: String,
     onDismiss: () -> Unit,

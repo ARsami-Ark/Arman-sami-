@@ -277,6 +277,18 @@
     <string name="bell_status_history_done">Completed on this day</string>
     <string name="bell_status_history_missed">Not completed on this day</string>
     <string name="days_inspect_hint">Tap a day to view</string>
+    <string name="bell_tap_to_undo_hint">Tap bell to undo</string>
+    <string name="bell_undo_pill_label">Undo</string>
+    <string name="goals_past_card_title">Past Day Goals</string>
+    <string name="bell_incomplete_toast">Tick all remaining goals above first (%1$d left).</string>
+    <string name="bell_no_goals_toast">Add at least one goal above and tick it off first.</string>
+    <string name="bell_undo_toast">Completion undone for %1$s.</string>
+    <string name="bell_past_day_completed_toast">All goals done! %1$s marked complete.</string>
+    <string name="dialog_delete_attachment_title">Delete Attachment?</string>
+    <string name="dialog_delete_attachment_desc">Remove \"%1$s\" from this goal?</string>
+    <string name="cd_move_goal_up">Move goal up</string>
+    <string name="cd_move_goal_down">Move goal down</string>
+    <string name="goals_reorder_hint">Use ▲/▼ or hold &amp; drag to reorder</string>
 
     <!-- Home Horizontal Compartments & Open Canvas Countdown -->
     <string name="app_header_subtitle">Global Study, Habit &amp; Peer Learning</string>

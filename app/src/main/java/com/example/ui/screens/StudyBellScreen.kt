@@ -2,6 +2,10 @@ package com.example.ui.screens
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -17,6 +21,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +46,8 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -51,6 +58,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,11 +68,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -77,6 +90,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.example.R
 import com.example.data.DailyStudyGoalDoc
 import com.example.ui.components.EmeraldTextField
@@ -106,6 +120,7 @@ private val AmberBorder = Color(0xFFFDE68A)
 private val AmberText = Color(0xFFB45309)
 
 private const val PREFS_GOAL_HISTORY = "noorstudy_goal_history"
+private const val PREFS_GOAL_ORDER = "noorstudy_goal_order"
 
 private fun loadCompletedGoalIdsForDate(
     context: Context,
@@ -140,6 +155,87 @@ private fun saveCompletedGoalIdsForDate(
         .apply()
 }
 
+private fun loadGoalOrder(context: Context, userId: String): List<String> {
+    val prefs = context.applicationContext.getSharedPreferences(PREFS_GOAL_ORDER, Context.MODE_PRIVATE)
+    val raw = prefs.getString("order_$userId", null) ?: return emptyList()
+    return runCatching {
+        val arr = JSONArray(raw)
+        (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() } }
+    }.getOrDefault(emptyList())
+}
+
+private fun saveGoalOrder(context: Context, userId: String, order: List<String>) {
+    val arr = JSONArray()
+    order.forEach(arr::put)
+    context.applicationContext
+        .getSharedPreferences(PREFS_GOAL_ORDER, Context.MODE_PRIVATE)
+        .edit()
+        .putString("order_$userId", arr.toString())
+        .apply()
+}
+
+private fun reconcileGoalOrder(
+    goals: List<DailyStudyGoalDoc>,
+    savedOrder: List<String>
+): List<DailyStudyGoalDoc> {
+    if (goals.isEmpty()) return emptyList()
+    val byId = goals.associateBy { it.id }
+    val ordered = mutableListOf<DailyStudyGoalDoc>()
+    val seen = mutableSetOf<String>()
+    for (id in savedOrder) {
+        val item = byId[id]
+        if (item != null && seen.add(id)) {
+            ordered.add(item)
+        }
+    }
+    for (item in goals) {
+        if (seen.add(item.id)) {
+            ordered.add(item)
+        }
+    }
+    return ordered
+}
+
+private fun triggerCelebrationVibration(context: Context) {
+    runCatching {
+        val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+        if (vibrator?.hasVibrator() == true) {
+            val pattern = longArrayOf(0, 90, 60, 110, 60, 180)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(pattern, -1)
+            }
+        }
+    }
+}
+
+private fun triggerLightTickVibration(context: Context) {
+    runCatching {
+        val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+        if (vibrator?.hasVibrator() == true) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createOneShot(20, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(20)
+            }
+        }
+    }
+}
+
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun StudyBellScreen(
     currentUserId: String,
@@ -163,31 +259,77 @@ fun StudyBellScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var selectedDateKey by remember(todayDateKey) { mutableStateOf(todayDateKey) }
+    // Automatic local-midnight renewal: only auto-advances when user was on previous "today"
+    var lastKnownToday by remember { mutableStateOf(todayDateKey) }
+    var selectedDateKey by remember { mutableStateOf(todayDateKey) }
+    LaunchedEffect(todayDateKey) {
+        if (todayDateKey.isNotBlank() && todayDateKey != lastKnownToday) {
+            if (selectedDateKey == lastKnownToday) {
+                selectedDateKey = todayDateKey
+            }
+            lastKnownToday = todayDateKey
+        }
+    }
+
     val isViewingToday = selectedDateKey == todayDateKey
     val inspectedDay = remember(last7Days, selectedDateKey) {
         last7Days.find { it.dateKey == selectedDateKey }
     }
+    val inspectedDateLabel = inspectedDay?.let { "${it.dayShortName}, ${it.dayOfMonth}" } ?: selectedDateKey
 
-    // Keep today's checked goal IDs cached locally so inspecting past days shows accurate progress
-    LaunchedEffect(currentUserId, todayDateKey, dailyGoals) {
-        val doneToday = dailyGoals
-            .filter { it.completedDateKey == todayDateKey }
-            .map { it.id }
-            .toSet()
-        saveCompletedGoalIdsForDate(context, currentUserId, todayDateKey, doneToday)
+    // Persisted goal ordering (shared list order across Move Up/Down & drag-and-drop)
+    var savedGoalOrder by remember(currentUserId) {
+        mutableStateOf(loadGoalOrder(context, currentUserId))
+    }
+    val orderedGoals = remember(dailyGoals, savedGoalOrder) {
+        reconcileGoalOrder(dailyGoals, savedGoalOrder)
     }
 
-    val checkedIdsForSelectedDate = remember(currentUserId, selectedDateKey, todayDateKey, dailyGoals) {
+    fun applyNewGoalOrder(newOrderIds: List<String>) {
+        savedGoalOrder = newOrderIds
+        saveGoalOrder(context, currentUserId, newOrderIds)
+    }
+
+    fun moveGoalByDelta(index: Int, delta: Int) {
+        val targetIndex = index + delta
+        if (index !in orderedGoals.indices || targetIndex !in orderedGoals.indices) return
+        val mutable = orderedGoals.map { it.id }.toMutableList()
+        val moved = mutable.removeAt(index)
+        mutable.add(targetIndex, moved)
+        applyNewGoalOrder(mutable)
+        triggerLightTickVibration(context)
+    }
+
+    // Keep today's checked goal IDs cached locally for past-day history inspection
+    LaunchedEffect(currentUserId, todayDateKey, dailyGoals) {
+        if (todayDateKey.isNotBlank()) {
+            val doneToday = dailyGoals
+                .filter { it.completedDateKey == todayDateKey }
+                .map { it.id }
+                .toSet()
+            saveCompletedGoalIdsForDate(context, currentUserId, todayDateKey, doneToday)
+        }
+    }
+
+    // Reactive per-date checked set for past dates (never snaps back to Today!)
+    var pastCheckedIds by remember(currentUserId, selectedDateKey) {
+        mutableStateOf(
+            if (isViewingToday) emptySet()
+            else loadCompletedGoalIdsForDate(context, currentUserId, selectedDateKey)
+        )
+    }
+
+    val checkedIdsForSelectedDate = remember(isViewingToday, dailyGoals, todayDateKey, pastCheckedIds) {
         if (isViewingToday) {
             dailyGoals.filter { it.completedDateKey == todayDateKey }.map { it.id }.toSet()
         } else {
-            loadCompletedGoalIdsForDate(context, currentUserId, selectedDateKey)
+            pastCheckedIds
         }
     }
 
     var showAddGoalDialog by remember { mutableStateOf(false) }
     var goalPendingDelete by remember { mutableStateOf<DailyStudyGoalDoc?>(null) }
+    var attachmentPendingDelete by remember { mutableStateOf<GoalAttachment?>(null) }
 
     var attachmentsByGoal by remember(currentUserId) {
         mutableStateOf(loadGoalAttachments(context, currentUserId))
@@ -246,38 +388,153 @@ fun StudyBellScreen(
         }
     }
 
-    // Modern bell swing animation matching HTML @keyframes modernBellShake (700ms)
-    val bellRotation = remember { Animatable(0f) }
-    var previousTappedToday by remember { mutableStateOf(isTappedToday) }
-    var manualRingTick by remember { mutableStateOf(0) }
+    val totalGoals = orderedGoals.size
+    val completedGoalsCount = remember(orderedGoals, checkedIdsForSelectedDate) {
+        orderedGoals.count { it.id in checkedIdsForSelectedDate }
+    }
+    val allGoalsDoneForDate = totalGoals > 0 && completedGoalsCount == totalGoals
+    val displayCompleted = if (isViewingToday) isTappedToday else (inspectedDay?.isCompleted == true)
 
-    LaunchedEffect(isTappedToday, manualRingTick) {
-        val newlyCompleted = isTappedToday && !previousTappedToday
-        previousTappedToday = isTappedToday
-        if (newlyCompleted || manualRingTick > 0) {
-            bellRotation.snapTo(0f)
-            bellRotation.animateTo(
+    // Energetic auto-ring animation matching HTML @keyframes loudBellRing (950ms)
+    // + horizontal locked nudge when tapping an incomplete bell (320ms)
+    val bellRotation = remember { Animatable(0f) }
+    val bellScale = remember { Animatable(1f) }
+    val bellLockedNudgeX = remember { Animatable(0f) }
+    var previousCompletedForSelected by remember(selectedDateKey) { mutableStateOf(displayCompleted) }
+    var celebrateTick by remember { mutableStateOf(0) }
+    var lockedNudgeTick by remember { mutableStateOf(0) }
+
+    LaunchedEffect(displayCompleted, selectedDateKey) {
+        val newlyCompleted = displayCompleted && !previousCompletedForSelected
+        previousCompletedForSelected = displayCompleted
+        if (newlyCompleted) {
+            celebrateTick++
+            triggerCelebrationVibration(context)
+        }
+    }
+
+    LaunchedEffect(celebrateTick) {
+        if (celebrateTick > 0) {
+            launch {
+                bellRotation.snapTo(0f)
+                bellRotation.animateTo(
+                    targetValue = 0f,
+                    animationSpec = keyframes {
+                        durationMillis = 950
+                        0f at 0
+                        22f at 95
+                        -20f at 209
+                        18f at 323
+                        -16f at 437
+                        12f at 551
+                        -8f at 684
+                        4f at 817
+                        0f at 950
+                    }
+                )
+            }
+            launch {
+                bellScale.snapTo(1f)
+                bellScale.animateTo(
+                    targetValue = 1f,
+                    animationSpec = keyframes {
+                        durationMillis = 950
+                        1f at 0
+                        1.12f at 150
+                        1.10f at 323
+                        1.08f at 437
+                        1.06f at 551
+                        1.03f at 684
+                        1.01f at 817
+                        1f at 950
+                    }
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(lockedNudgeTick) {
+        if (lockedNudgeTick > 0) {
+            bellLockedNudgeX.snapTo(0f)
+            bellLockedNudgeX.animateTo(
                 targetValue = 0f,
                 animationSpec = keyframes {
-                    durationMillis = 700
+                    durationMillis = 320
                     0f at 0
-                    15f at 105
-                    -13f at 210
-                    10f at 315
-                    -8f at 420
-                    4f at 525
-                    0f at 700
+                    -6f at 80
+                    6f at 160
+                    -3.5f at 240
+                    0f at 320
                 }
             )
         }
     }
 
-    val totalGoals = dailyGoals.size
-    val completedGoalsCount = remember(dailyGoals, checkedIdsForSelectedDate) {
-        dailyGoals.count { it.id in checkedIdsForSelectedDate }
+    fun handleToggleGoalForSelectedDate(goal: DailyStudyGoalDoc) {
+        if (isViewingToday) {
+            val wasChecked = goal.completedDateKey == todayDateKey
+            onToggleDailyGoal(goal)
+            // Strict goal-only: if unchecking a goal on a completed Today, unmark Today too
+            if (wasChecked && isTappedToday) {
+                onToggleCheckInDate(todayDateKey)
+            }
+        } else {
+            // Stay pinned on past date! Never snap back to Today.
+            val currentSet = pastCheckedIds
+            val nextSet = if (goal.id in currentSet) currentSet - goal.id else currentSet + goal.id
+            pastCheckedIds = nextSet
+            saveCompletedGoalIdsForDate(context, currentUserId, selectedDateKey, nextSet)
+
+            val allNowDone = orderedGoals.isNotEmpty() && orderedGoals.all { it.id in nextSet }
+            val wasDateCompleted = inspectedDay?.isCompleted == true
+            if (allNowDone && !wasDateCompleted) {
+                // Auto-mark this past date complete (ViewModel plays loud 3-strike metallic bell)
+                onToggleCheckInDate(selectedDateKey)
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.bell_past_day_completed_toast, inspectedDateLabel),
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else if (!allNowDone && wasDateCompleted) {
+                // Strict goal-only: unchecking a goal unmarks the past date
+                onToggleCheckInDate(selectedDateKey)
+            }
+        }
     }
-    val allGoalsDoneForDate = totalGoals > 0 && completedGoalsCount == totalGoals
-    val displayCompleted = if (isViewingToday) isTappedToday else (inspectedDay?.isCompleted == true)
+
+    fun handleBellTap() {
+        if (displayCompleted) {
+            // STRICT UNDO: Uncheck all goals for selectedDate, remove completion, recalculate streaks, stay on selectedDate!
+            if (isViewingToday) {
+                orderedGoals
+                    .filter { it.completedDateKey == todayDateKey }
+                    .forEach { goal -> onToggleDailyGoal(goal) }
+                saveCompletedGoalIdsForDate(context, currentUserId, todayDateKey, emptySet())
+                onToggleCheckInDate(todayDateKey)
+            } else {
+                pastCheckedIds = emptySet()
+                saveCompletedGoalIdsForDate(context, currentUserId, selectedDateKey, emptySet())
+                onToggleCheckInDate(selectedDateKey)
+            }
+            Toast.makeText(
+                context,
+                context.getString(R.string.bell_undo_toast, inspectedDateLabel),
+                Toast.LENGTH_SHORT
+            ).show()
+        } else {
+            // NEVER complete by tapping the bell — play locked nudge & show clear toast!
+            lockedNudgeTick++
+            triggerLightTickVibration(context)
+            val msg = if (totalGoals == 0) {
+                context.getString(R.string.bell_no_goals_toast)
+            } else {
+                val left = (totalGoals - completedGoalsCount).coerceAtLeast(1)
+                context.getString(R.string.bell_incomplete_toast, left)
+            }
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     val rawRingProgress = when {
         displayCompleted -> 1f
         totalGoals > 0 -> completedGoalsCount.toFloat() / totalGoals.toFloat()
@@ -298,26 +555,21 @@ fun StudyBellScreen(
         // 1. COMPACT TODAY'S STUDY GOALS CARD (AT THE VERY TOP)
         // =================================================================
         GoalsTopCard(
-            goals = dailyGoals,
+            goals = orderedGoals,
             isViewingToday = isViewingToday,
-            inspectedDateLabel = inspectedDay?.let { "${it.dayShortName}, ${it.dayOfMonth}" } ?: selectedDateKey,
+            inspectedDateLabel = inspectedDateLabel,
             checkedIds = checkedIdsForSelectedDate,
             attachmentsByGoal = attachmentsByGoal,
             onJumpToToday = { selectedDateKey = todayDateKey },
             onOpenAddGoal = { showAddGoalDialog = true },
-            onToggleGoal = { goal ->
-                if (isViewingToday) {
-                    onToggleDailyGoal(goal)
-                } else {
-                    selectedDateKey = todayDateKey
-                }
-            },
+            onToggleGoal = ::handleToggleGoalForSelectedDate,
+            onMoveGoal = ::moveGoalByDelta,
             onOpenAttachmentsSheet = { goal -> sheetGoal = goal },
             onRequestDeleteGoal = { goal -> goalPendingDelete = goal }
         )
 
         // =================================================================
-        // 2. SEAMLESS LIGHT-THEME BELL & STREAK CARD WITH SVG PROGRESS RING
+        // 2. SEAMLESS LIGHT-THEME BELL & STREAK CARD WITH CIRCULAR RING
         // =================================================================
         val streakCardBg = if (displayCompleted) {
             Brush.verticalGradient(colors = listOf(Color.White, Color(0xFFF0FDF9)))
@@ -335,7 +587,6 @@ fun StudyBellScreen(
                 .padding(horizontal = 16.dp, vertical = 18.dp)
                 .testTag("streak_hero_card")
         ) {
-            // Top bar: Eyebrow + Sound Toggle Pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -386,7 +637,6 @@ fun StudyBellScreen(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Centered Circular Progress Ring + Bell Button
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -394,20 +644,14 @@ fun StudyBellScreen(
                 Box(
                     modifier = Modifier
                         .size(112.dp)
+                        .graphicsLayer {
+                            translationX = bellLockedNudgeX.value * density
+                        }
                         .clip(CircleShape)
                         .semantics { contentDescription = bellButtonCd }
                         .clickable(
                             role = Role.Button,
-                            onClick = {
-                                if (!isViewingToday) {
-                                    selectedDateKey = todayDateKey
-                                } else {
-                                    manualRingTick++
-                                    if (!isTappedToday) {
-                                        onRingStudyBell()
-                                    }
-                                }
-                            }
+                            onClick = ::handleBellTap
                         )
                         .testTag("bell_button"),
                     contentAlignment = Alignment.Center
@@ -425,8 +669,8 @@ fun StudyBellScreen(
                             startAngle = -90f,
                             sweepAngle = 360f,
                             useCenter = false,
-                            topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
-                            size = androidx.compose.ui.geometry.Size(size.width - strokeWidth, size.height - strokeWidth),
+                            topLeft = Offset(inset, inset),
+                            size = Size(size.width - strokeWidth, size.height - strokeWidth),
                             style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
                         )
                         if (animatedRingProgress > 0f) {
@@ -435,27 +679,38 @@ fun StudyBellScreen(
                                 startAngle = -90f,
                                 sweepAngle = 360f * animatedRingProgress,
                                 useCenter = false,
-                                topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
-                                size = androidx.compose.ui.geometry.Size(size.width - strokeWidth, size.height - strokeWidth),
+                                topLeft = Offset(inset, inset),
+                                size = Size(size.width - strokeWidth, size.height - strokeWidth),
                                 style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
                             )
                         }
                     }
 
                     val innerBg by animateColorAsState(
-                        targetValue = if (displayCompleted) EmeraldSoft else colors.goldBadgeFill,
+                        targetValue = if (displayCompleted) EmeraldSoft else Color(0xFFF1F5F9),
                         animationSpec = tween(250),
                         label = "bell_inner_bg"
                     )
                     val innerTint by animateColorAsState(
-                        targetValue = if (displayCompleted) EmeraldDark else colors.gold,
+                        targetValue = if (displayCompleted) EmeraldDark else colors.textMuted,
                         animationSpec = tween(250),
                         label = "bell_inner_tint"
                     )
 
+                    // Soft emerald outer glow halo when completed (matches HTML box-shadow)
+                    if (displayCompleted) {
+                        Box(
+                            modifier = Modifier
+                                .size(90.dp)
+                                .clip(CircleShape)
+                                .background(colors.bellGreen.copy(alpha = 0.12f))
+                        )
+                    }
+
                     Box(
                         modifier = Modifier
                             .size(78.dp)
+                            .scale(bellScale.value)
                             .clip(CircleShape)
                             .background(innerBg),
                         contentAlignment = Alignment.Center
@@ -495,27 +750,50 @@ fun StudyBellScreen(
 
                 Text(
                     text = when {
-                        !isViewingToday -> inspectedDay?.let { "${it.dayShortName}, ${it.dayOfMonth}" } ?: selectedDateKey
-                        displayCompleted && allGoalsDoneForDate -> stringResource(R.string.bell_status_all_goals_done)
-                        displayCompleted -> stringResource(R.string.bell_status_done)
+                        displayCompleted -> stringResource(R.string.bell_tap_to_undo_hint)
+                        !isViewingToday && totalGoals > 0 -> stringResource(R.string.bell_status_waiting_goals, totalGoals)
+                        !isViewingToday -> inspectedDateLabel
                         totalGoals > 0 -> stringResource(R.string.bell_status_waiting_goals, totalGoals)
                         else -> stringResource(R.string.bell_status_add_or_tap)
                     },
-                    color = colors.textSecondary,
+                    color = if (displayCompleted) EmeraldDark else colors.textSecondary,
                     fontSize = 12.sp,
+                    fontWeight = if (displayCompleted) FontWeight.Bold else FontWeight.Normal,
                     textAlign = TextAlign.Center,
                     lineHeight = 17.sp,
                     modifier = Modifier
                         .padding(horizontal = 12.dp)
                         .testTag("bell_status")
                 )
+
+                if (displayCompleted) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(50))
+                            .background(colors.dangerSoft)
+                            .border(1.dp, Color(0xFFFECACA), RoundedCornerShape(50))
+                            .clickable(role = Role.Button, onClick = ::handleBellTap)
+                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                            .testTag("bell_undo_pill"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "↺ ${stringResource(R.string.bell_undo_pill_label)}",
+                            color = colors.danger,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
             HorizontalDivider(thickness = 1.dp, color = colors.cardBorder)
             Spacer(modifier = Modifier.height(12.dp))
 
-            // 3-Column Pastel Stats Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(9.dp)
@@ -606,7 +884,6 @@ fun StudyBellScreen(
         AddDailyGoalDialog(
             onDismiss = { showAddGoalDialog = false },
             onConfirm = { title ->
-                selectedDateKey = todayDateKey
                 onAddDailyGoal(title)
                 showAddGoalDialog = false
             }
@@ -627,7 +904,26 @@ fun StudyBellScreen(
                     goalId = id,
                     currentMap = attachmentsByGoal
                 )
+                applyNewGoalOrder(savedGoalOrder.filterNot { it == id })
                 onDeleteDailyGoal(id)
+            }
+        )
+    }
+
+    val pendingAttachDelete = attachmentPendingDelete
+    if (pendingAttachDelete != null) {
+        ConfirmDeleteAttachmentDialog(
+            attachmentName = pendingAttachDelete.name,
+            onDismiss = { attachmentPendingDelete = null },
+            onConfirm = {
+                val target = pendingAttachDelete
+                attachmentPendingDelete = null
+                deleteGoalAttachmentFile(target)
+                val updated = attachmentsByGoal.toMutableMap()
+                val remaining = updated[target.goalId].orEmpty().filterNot { it.id == target.id }
+                if (remaining.isEmpty()) updated.remove(target.goalId) else updated[target.goalId] = remaining
+                attachmentsByGoal = updated
+                saveGoalAttachments(context, currentUserId, updated)
             }
         )
     }
@@ -647,12 +943,7 @@ fun StudyBellScreen(
                 }
             },
             onRemoveAttachment = { attachment ->
-                deleteGoalAttachmentFile(attachment)
-                val updated = attachmentsByGoal.toMutableMap()
-                val remaining = updated[attachment.goalId].orEmpty().filterNot { it.id == attachment.id }
-                if (remaining.isEmpty()) updated.remove(attachment.goalId) else updated[attachment.goalId] = remaining
-                attachmentsByGoal = updated
-                saveGoalAttachments(context, currentUserId, updated)
+                attachmentPendingDelete = attachment
             }
         )
     }
@@ -720,10 +1011,16 @@ private fun GoalsTopCard(
     onJumpToToday: () -> Unit,
     onOpenAddGoal: () -> Unit,
     onToggleGoal: (DailyStudyGoalDoc) -> Unit,
+    onMoveGoal: (index: Int, delta: Int) -> Unit,
     onOpenAttachmentsSheet: (DailyStudyGoalDoc) -> Unit,
     onRequestDeleteGoal: (DailyStudyGoalDoc) -> Unit
 ) {
     val colors = NoorStudyThemeTokens.colors
+    val density = LocalDensity.current
+    val rowSwapThresholdPx = with(density) { 64.dp.toPx() }
+    var draggingGoalId by remember { mutableStateOf<String?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+
     val totalGoals = goals.size
     val completedGoals = remember(goals, checkedIds) {
         goals.count { it.id in checkedIds }
@@ -746,7 +1043,6 @@ private fun GoalsTopCard(
             .testTag("today_study_goals_card"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Card Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -773,7 +1069,11 @@ private fun GoalsTopCard(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = stringResource(R.string.goals_card_title),
+                        text = if (isViewingToday) {
+                            stringResource(R.string.goals_card_title)
+                        } else {
+                            stringResource(R.string.goals_past_card_title)
+                        },
                         color = colors.textPrimary,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -781,10 +1081,10 @@ private fun GoalsTopCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (totalGoals == 0) {
-                            stringResource(R.string.goals_subtitle_empty)
-                        } else {
-                            stringResource(R.string.goals_subtitle_count, totalGoals)
+                        text = when {
+                            !isViewingToday -> inspectedDateLabel
+                            totalGoals == 0 -> stringResource(R.string.goals_subtitle_empty)
+                            else -> stringResource(R.string.goals_subtitle_count, totalGoals)
                         },
                         color = colors.textMuted,
                         fontSize = 11.5.sp,
@@ -797,7 +1097,6 @@ private fun GoalsTopCard(
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            // Primary-to-Indigo Gradient Add Goal Button
             Row(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
@@ -824,7 +1123,6 @@ private fun GoalsTopCard(
             }
         }
 
-        // Past-Day History Banner
         if (!isViewingToday) {
             Row(
                 modifier = Modifier
@@ -882,7 +1180,6 @@ private fun GoalsTopCard(
                 )
             }
         } else {
-            // Light Progress Box
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -941,18 +1238,64 @@ private fun GoalsTopCard(
                 }
             }
 
-            // Compact Single-Line Goal Rows (attachments open in bottom sheet)
+            if (goals.size > 1) {
+                Text(
+                    text = stringResource(R.string.goals_reorder_hint),
+                    color = colors.textMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                )
+            }
+
             Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                goals.forEach { goal ->
+                goals.forEachIndexed { index, goal ->
                     val isChecked = goal.id in checkedIds
                     val fileCount = attachmentsByGoal[goal.id]?.size ?: 0
+                    val isDragging = draggingGoalId == goal.id
                     CompactGoalRow(
                         goal = goal,
                         isChecked = isChecked,
                         fileCount = fileCount,
+                        canMoveUp = index > 0,
+                        canMoveDown = index < goals.lastIndex,
+                        isDragging = isDragging,
+                        dragTranslationY = if (isDragging) dragOffsetY else 0f,
                         onToggle = { onToggleGoal(goal) },
+                        onMoveUp = { onMoveGoal(index, -1) },
+                        onMoveDown = { onMoveGoal(index, 1) },
                         onOpenSheet = { onOpenAttachmentsSheet(goal) },
-                        onDelete = { onRequestDeleteGoal(goal) }
+                        onDelete = { onRequestDeleteGoal(goal) },
+                        modifier = Modifier.pointerInput(goal.id, goals.size) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = {
+                                    draggingGoalId = goal.id
+                                    dragOffsetY = 0f
+                                },
+                                onDragEnd = {
+                                    draggingGoalId = null
+                                    dragOffsetY = 0f
+                                },
+                                onDragCancel = {
+                                    draggingGoalId = null
+                                    dragOffsetY = 0f
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    dragOffsetY += dragAmount.y
+                                    val currentIndex = goals.indexOfFirst { it.id == goal.id }
+                                    if (currentIndex >= 0) {
+                                        if (dragOffsetY > rowSwapThresholdPx && currentIndex < goals.lastIndex) {
+                                            onMoveGoal(currentIndex, 1)
+                                            dragOffsetY -= rowSwapThresholdPx
+                                        } else if (dragOffsetY < -rowSwapThresholdPx && currentIndex > 0) {
+                                            onMoveGoal(currentIndex, -1)
+                                            dragOffsetY += rowSwapThresholdPx
+                                        }
+                                    }
+                                }
+                            )
+                        }
                     )
                 }
             }
@@ -965,9 +1308,16 @@ private fun CompactGoalRow(
     goal: DailyStudyGoalDoc,
     isChecked: Boolean,
     fileCount: Int,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    isDragging: Boolean,
+    dragTranslationY: Float,
     onToggle: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
     onOpenSheet: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val colors = NoorStudyThemeTokens.colors
     val rowBg by animateColorAsState(
@@ -976,7 +1326,11 @@ private fun CompactGoalRow(
         label = "goal_row_bg"
     )
     val rowBorder by animateColorAsState(
-        targetValue = if (isChecked) EmeraldBorder else colors.cardBorder,
+        targetValue = when {
+            isDragging -> colors.gold
+            isChecked -> EmeraldBorder
+            else -> colors.cardBorder
+        },
         animationSpec = tween(200),
         label = "goal_row_border"
     )
@@ -997,15 +1351,77 @@ private fun CompactGoalRow(
     )
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .zIndex(if (isDragging) 10f else 0f)
+            .graphicsLayer {
+                translationY = dragTranslationY
+                alpha = if (isDragging) 0.72f else 1f
+                scaleX = if (isDragging) 1.02f else 1f
+                scaleY = if (isDragging) 1.02f else 1f
+                shadowElevation = if (isDragging) 16f else 0f
+            }
             .clip(RoundedCornerShape(16.dp))
             .background(rowBg)
-            .border(1.dp, rowBorder, RoundedCornerShape(16.dp))
-            .padding(start = 4.dp, end = 2.dp, top = 4.dp, bottom = 4.dp)
+            .border(if (isDragging) 1.5.dp else 1.dp, rowBorder, RoundedCornerShape(16.dp))
+            .padding(start = 6.dp, end = 2.dp, top = 4.dp, bottom = 4.dp)
             .testTag("daily_goal_row_${goal.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // Left-side compact Move Up (▲) & Move Down (▼) controls matching HTML .reorder-col
+        if (canMoveUp || canMoveDown) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier.padding(end = 2.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(22.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (canMoveUp) colors.deepInset else Color.Transparent)
+                        .border(
+                            width = 1.dp,
+                            color = if (canMoveUp) colors.cardBorder else Color.Transparent,
+                            shape = RoundedCornerShape(6.dp)
+                        )
+                        .clickable(enabled = canMoveUp, onClick = onMoveUp)
+                        .testTag("daily_goal_up_${goal.id}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowUp,
+                        contentDescription = stringResource(R.string.cd_move_goal_up),
+                        tint = if (canMoveUp) colors.textSecondary else colors.textMuted.copy(alpha = 0.28f),
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(22.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (canMoveDown) colors.deepInset else Color.Transparent)
+                        .border(
+                            width = 1.dp,
+                            color = if (canMoveDown) colors.cardBorder else Color.Transparent,
+                            shape = RoundedCornerShape(6.dp)
+                        )
+                        .clickable(enabled = canMoveDown, onClick = onMoveDown)
+                        .testTag("daily_goal_down_${goal.id}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = stringResource(R.string.cd_move_goal_down),
+                        tint = if (canMoveDown) colors.textSecondary else colors.textMuted.copy(alpha = 0.28f),
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+        }
+
         Row(
             modifier = Modifier
                 .weight(1f)
@@ -1014,7 +1430,7 @@ private fun CompactGoalRow(
         ) {
             Box(
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(44.dp)
                     .testTag("daily_goal_checkbox_${goal.id}"),
                 contentAlignment = Alignment.Center
             ) {
@@ -1041,14 +1457,14 @@ private fun CompactGoalRow(
             Text(
                 text = goal.title,
                 color = if (isChecked) EmeraldDark else colors.textPrimary,
-                fontSize = 14.5.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
                 textDecoration = if (isChecked) TextDecoration.LineThrough else TextDecoration.None,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = 6.dp)
+                    .padding(end = 4.dp)
             )
         }
 
@@ -1064,10 +1480,10 @@ private fun CompactGoalRow(
                     shape = RoundedCornerShape(50)
                 )
                 .clickable(onClick = onOpenSheet)
-                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .padding(horizontal = 9.dp, vertical = 6.dp)
                 .testTag("daily_goal_attach_${goal.id}"),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Icon(
                 imageVector = Icons.Outlined.AttachFile,
@@ -1082,7 +1498,7 @@ private fun CompactGoalRow(
                     stringResource(R.string.goals_attach_button)
                 },
                 color = if (fileCount > 0) IndigoAccent else colors.goldBright,
-                fontSize = 12.sp,
+                fontSize = 11.5.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1
             )
