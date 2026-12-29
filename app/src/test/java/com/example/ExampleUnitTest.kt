@@ -104,6 +104,12 @@ class ExampleUnitTest {
         assertTrue(!com.example.update.AppUpdateManager.hasValidApkMagicBytes("<!DO".toByteArray()))
         assertTrue(com.example.update.AppUpdateManager.haveMatchingCertificates(setOf("abc123"), setOf("abc123")))
         assertTrue(!com.example.update.AppUpdateManager.haveMatchingCertificates(setOf("abc123"), setOf("def456")))
+
+        // Smart update prompt check: never repeat for installed or dismissed build
+        assertTrue(com.example.update.AppUpdateManager.shouldPromptForUpdate(latestCode = 45, currentCode = 44, dismissedCode = 44))
+        assertTrue(!com.example.update.AppUpdateManager.shouldPromptForUpdate(latestCode = 44, currentCode = 44, dismissedCode = 0))
+        assertTrue(!com.example.update.AppUpdateManager.shouldPromptForUpdate(latestCode = 44, currentCode = 25, dismissedCode = 44))
+        assertTrue(!com.example.update.AppUpdateManager.shouldPromptForUpdate(latestCode = 43, currentCode = 44, dismissedCode = 0))
     }
 
     @Test

@@ -28,6 +28,10 @@ private const val LATEST_RELEASE_API_URL =
 private const val UPDATES_SUBDIR = "updates"
 private const val UPDATE_APK_FILE_NAME = "noorstudy-latest-update.apk"
 private const val MAX_REDIRECTS = 5
+private const val UPDATE_PREFS_NAME = "noorstudy_update_prefs"
+private const val KEY_DISMISSED_BUILD_CODE = "dismissed_update_build"
+private const val KEY_LEGACY_DISMISSED_BUILD_CODE = "noorstudy_dismissed_build_code"
+private const val KEY_LAST_INSTALLED_BUILD_CODE = "noorstudy_last_installed_build_code"
 
 data class GitHubReleaseUpdate(
     val versionCode: Int,
@@ -68,7 +72,92 @@ enum class ApkCompatibilityResult {
 
 object AppUpdateManager {
 
-    suspend fun checkLatestRelease(currentVersionCode: Int): GitHubReleaseUpdate? =
+    @Suppress("DEPRECATION")
+    fun getInstalledVersionCode(context: Context, fallbackBuildConfigCode: Int = 0): Int {
+        if (fallbackBuildConfigCode > 0) return fallbackBuildConfigCode
+        val packageVersionCode = runCatching {
+            val pm = context.packageManager
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(0L)
+                )
+            } else {
+                pm.getPackageInfo(context.packageName, 0)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode.toInt()
+            } else {
+                info.versionCode
+            }
+        }.getOrDefault(0)
+
+        if (packageVersionCode > 0) return packageVersionCode
+        return runCatching {
+            context.applicationContext
+                .getSharedPreferences(UPDATE_PREFS_NAME, Context.MODE_PRIVATE)
+                .getInt(KEY_LAST_INSTALLED_BUILD_CODE, 0)
+        }.getOrDefault(0)
+    }
+
+    fun getDismissedBuildCode(context: Context): Int {
+        return runCatching {
+            val prefs = context.applicationContext
+                .getSharedPreferences(UPDATE_PREFS_NAME, Context.MODE_PRIVATE)
+            maxOf(
+                prefs.getInt(KEY_DISMISSED_BUILD_CODE, 0),
+                prefs.getInt(KEY_LEGACY_DISMISSED_BUILD_CODE, 0)
+            )
+        }.getOrDefault(0)
+    }
+
+    fun markBuildDismissed(context: Context, buildCode: Int) {
+        if (buildCode <= 0) return
+        runCatching {
+            val prefs = context.applicationContext
+                .getSharedPreferences(UPDATE_PREFS_NAME, Context.MODE_PRIVATE)
+            val existing = maxOf(
+                prefs.getInt(KEY_DISMISSED_BUILD_CODE, 0),
+                prefs.getInt(KEY_LEGACY_DISMISSED_BUILD_CODE, 0)
+            )
+            if (buildCode > existing) {
+                prefs.edit().putInt(KEY_DISMISSED_BUILD_CODE, buildCode).apply()
+            }
+        }
+    }
+
+    fun markBuildInstalledOrStarted(context: Context, buildCode: Int) {
+        if (buildCode <= 0) return
+        runCatching {
+            val prefs = context.applicationContext
+                .getSharedPreferences(UPDATE_PREFS_NAME, Context.MODE_PRIVATE)
+            val existingDismissed = maxOf(
+                prefs.getInt(KEY_DISMISSED_BUILD_CODE, 0),
+                prefs.getInt(KEY_LEGACY_DISMISSED_BUILD_CODE, 0)
+            )
+            val existingInstalled = prefs.getInt(KEY_LAST_INSTALLED_BUILD_CODE, 0)
+            prefs.edit()
+                .putInt(KEY_DISMISSED_BUILD_CODE, maxOf(existingDismissed, buildCode))
+                .putInt(KEY_LAST_INSTALLED_BUILD_CODE, maxOf(existingInstalled, buildCode))
+                .apply()
+        }
+    }
+
+    internal fun shouldPromptForUpdate(
+        latestCode: Int,
+        currentCode: Int,
+        dismissedCode: Int
+    ): Boolean {
+        if (latestCode <= 0) return false
+        if (currentCode > 0 && latestCode <= currentCode) return false
+        if (latestCode <= dismissedCode) return false
+        return true
+    }
+
+    suspend fun checkLatestRelease(
+        currentVersionCode: Int,
+        dismissedVersionCode: Int = 0
+    ): GitHubReleaseUpdate? =
         withContext(Dispatchers.IO) {
             try {
                 val connection = (URL(LATEST_RELEASE_API_URL).openConnection() as HttpURLConnection).apply {
@@ -86,7 +175,7 @@ object AppUpdateManager {
                         return@withContext null
                     }
                     val bodyText = connection.inputStream.bufferedReader().use { it.readText() }
-                    parseReleaseUpdate(bodyText, currentVersionCode)
+                    parseReleaseUpdate(bodyText, currentVersionCode, dismissedVersionCode)
                 } finally {
                     connection.disconnect()
                 }
@@ -98,7 +187,11 @@ object AppUpdateManager {
             }
         }
 
-    internal fun parseReleaseUpdate(jsonText: String, currentVersionCode: Int): GitHubReleaseUpdate? {
+    internal fun parseReleaseUpdate(
+        jsonText: String,
+        currentVersionCode: Int,
+        dismissedVersionCode: Int = 0
+    ): GitHubReleaseUpdate? {
         return try {
             val root = JSONObject(jsonText)
             if (root.optBoolean("draft", false)) return null
@@ -131,7 +224,7 @@ object AppUpdateManager {
                 releaseNotes = releaseNotes
             ) ?: return null
 
-            if (remoteBuildNumber <= currentVersionCode) {
+            if (!shouldPromptForUpdate(remoteBuildNumber, currentVersionCode, dismissedVersionCode)) {
                 return null
             }
 
@@ -167,10 +260,10 @@ object AppUpdateManager {
         val primaryPatterns = listOf(
             Regex("""debug-apk-build-(\d+)""", RegexOption.IGNORE_CASE) to tagName,
             Regex("""debug-build-(\d+)\.apk""", RegexOption.IGNORE_CASE) to assetName,
-            Regex("""build[-_\s#]*(\d+)""", RegexOption.IGNORE_CASE) to tagName,
-            Regex("""build[-_\s#]*(\d+)""", RegexOption.IGNORE_CASE) to releaseTitle,
-            Regex("""build[-_\s#]*(\d+)""", RegexOption.IGNORE_CASE) to assetName,
-            Regex("""v?\d+\.\d+\.(\d+)""", RegexOption.IGNORE_CASE) to tagName
+            Regex("""v?\d+\.\d+\.(\d+)""", RegexOption.IGNORE_CASE) to tagName,
+            Regex("""(?:build|v|#)\s*[-_]?(\d+)""", RegexOption.IGNORE_CASE) to tagName,
+            Regex("""(?:build|v|#)\s*[-_]?(\d+)""", RegexOption.IGNORE_CASE) to releaseTitle,
+            Regex("""(?:build|v|#)\s*[-_]?(\d+)""", RegexOption.IGNORE_CASE) to assetName
         )
 
         for ((regex, candidate) in primaryPatterns) {
@@ -178,9 +271,7 @@ object AppUpdateManager {
             if (number != null && number > 0) return number
         }
 
-        val fallback = Regex("""(\d+)""").find(tagName)?.groupValues?.getOrNull(1)?.toIntOrNull()
-            ?: Regex("""(\d+)""").find(assetName)?.groupValues?.getOrNull(1)?.toIntOrNull()
-        return fallback?.takeIf { it > 0 }
+        return null
     }
 
     internal fun isTrustedGitHubUrl(url: String): Boolean {

@@ -84,7 +84,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -122,7 +123,7 @@ data class DayConsistencyItem(
 private val PrimaryBlue = Color(0xFF2563EB)
 private val PrimaryDark = Color(0xFF1D4ED8)
 private val PrimarySoft = Color(0xFFEFF6FF)
-private val PrimaryBorder = Color(0xFFBFDBFE)
+private val HoldBorder = Color(0xFF93C5FD)
 private val HoldBg = Color(0xFFF8FBFF)
 private val DragBadgeBg = Color(0xFFDBEAFE)
 private val IndigoAccent = Color(0xFF4F46E5)
@@ -234,7 +235,7 @@ private fun triggerCelebrationVibration(context: Context) {
     }
 }
 
-private fun triggerLightTickVibration(context: Context) {
+private fun triggerOneShotVibration(context: Context, durationMs: Long) {
     runCatching {
         val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             context.getSystemService(VibratorManager::class.java)?.defaultVibrator
@@ -244,13 +245,17 @@ private fun triggerLightTickVibration(context: Context) {
         }
         if (vibrator?.hasVibrator() == true) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator.vibrate(VibrationEffect.createOneShot(20, VibrationEffect.DEFAULT_AMPLITUDE))
+                vibrator.vibrate(VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE))
             } else {
                 @Suppress("DEPRECATION")
-                vibrator.vibrate(20)
+                vibrator.vibrate(durationMs)
             }
         }
     }
+}
+
+private fun triggerLightTickVibration(context: Context) {
+    triggerOneShotVibration(context, 15L)
 }
 
 @Suppress("UNUSED_PARAMETER")
@@ -306,16 +311,6 @@ fun StudyBellScreen(
     fun applyNewGoalOrder(newOrderIds: List<String>) {
         savedGoalOrder = newOrderIds
         saveGoalOrder(context, currentUserId, newOrderIds)
-    }
-
-    fun moveGoalByDelta(index: Int, delta: Int) {
-        val targetIndex = index + delta
-        if (index !in orderedGoals.indices || targetIndex !in orderedGoals.indices) return
-        val mutable = orderedGoals.map { it.id }.toMutableList()
-        val moved = mutable.removeAt(index)
-        mutable.add(targetIndex, moved)
-        applyNewGoalOrder(mutable)
-        triggerLightTickVibration(context)
     }
 
     // Keep today's checked goal IDs cached locally for past-day history inspection
@@ -581,7 +576,7 @@ fun StudyBellScreen(
             onJumpToToday = { selectedDateKey = todayDateKey },
             onOpenAddGoal = { showAddGoalDialog = true },
             onToggleGoal = ::handleToggleGoalForSelectedDate,
-            onMoveGoal = ::moveGoalByDelta,
+            onReorderGoals = ::applyNewGoalOrder,
             onOpenAttachmentsSheet = { goal -> sheetGoal = goal },
             onRequestDeleteGoal = { goal -> goalPendingDelete = goal }
         )
@@ -1029,7 +1024,7 @@ private fun GoalsTopCard(
     onJumpToToday: () -> Unit,
     onOpenAddGoal: () -> Unit,
     onToggleGoal: (DailyStudyGoalDoc) -> Unit,
-    onMoveGoal: (index: Int, delta: Int) -> Unit,
+    onReorderGoals: (List<String>) -> Unit,
     onOpenAttachmentsSheet: (DailyStudyGoalDoc) -> Unit,
     onRequestDeleteGoal: (DailyStudyGoalDoc) -> Unit
 ) {
@@ -1037,10 +1032,14 @@ private fun GoalsTopCard(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val rowSwapThresholdPx = with(density) { 48.dp.toPx() }
+    val gapPx = with(density) { 6.dp.toPx() }
+    val cancelScrollThresholdPx = with(density) { 12.dp.toPx() }
     var holdingGoalId by remember { mutableStateOf<String?>(null) }
     var draggingGoalId by remember { mutableStateOf<String?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val activeHoldProgress = remember { Animatable(0f) }
+    val rowBoundsMap = remember { mutableMapOf<String, Pair<Float, Float>>() }
+    val interactionSources = remember { mutableMapOf<String, MutableInteractionSource>() }
 
     val totalGoals = goals.size
     val completedGoals = remember(goals, checkedIds) {
@@ -1270,127 +1269,170 @@ private fun GoalsTopCard(
             }
 
             val latestGoals by rememberUpdatedState(goals)
-            val latestOnMoveGoal by rememberUpdatedState(onMoveGoal)
+            val latestOnReorderGoals by rememberUpdatedState(onReorderGoals)
+            val latestOnToggleGoal by rememberUpdatedState(onToggleGoal)
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Static parent gesture container so live-swapping rows never detach or snap back
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        val touchSlop = maxOf(viewConfiguration.touchSlop, cancelScrollThresholdPx)
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = true)
+                            val pointerId = down.id
+                            val downY = down.position.y
+                            val goalsSnapshot = latestGoals
+                            val hitGoal = goalsSnapshot.firstOrNull { g ->
+                                val bounds = rowBoundsMap[g.id]
+                                bounds != null && downY >= bounds.first && downY <= bounds.first + bounds.second
+                            } ?: return@awaitEachGesture
+
+                            val hitBounds = rowBoundsMap[hitGoal.id] ?: return@awaitEachGesture
+                            val stepHeight = (hitBounds.second + gapPx).coerceAtLeast(44f)
+                            val canReorder = goalsSnapshot.size > 1
+                            val rowInteraction = interactionSources.getOrPut(hitGoal.id) {
+                                MutableInteractionSource()
+                            }
+                            val press = PressInteraction.Press(down.position)
+                            rowInteraction.tryEmit(press)
+
+                            var anchorY = downY
+                            var dragActivated = false
+                            var canceledForScroll = false
+                            var workingIds = goalsSnapshot.map { it.id }.toMutableList()
+
+                            val holdJob = if (canReorder) {
+                                scope.launch {
+                                    holdingGoalId = hitGoal.id
+                                    activeHoldProgress.snapTo(0f)
+                                    activeHoldProgress.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = tween(
+                                            durationMillis = HOLD_TO_DRAG_MS,
+                                            easing = LinearEasing
+                                        )
+                                    )
+                                    // Completed full 3-second hold: unlock 1:1 live-swap drag
+                                    dragActivated = true
+                                    workingIds = latestGoals.map { it.id }.toMutableList()
+                                    holdingGoalId = null
+                                    draggingGoalId = hitGoal.id
+                                    dragOffsetY = 0f
+                                    activeHoldProgress.snapTo(0f)
+                                    rowInteraction.tryEmit(PressInteraction.Cancel(press))
+                                    triggerOneShotVibration(context, 60L)
+                                }
+                            } else {
+                                null
+                            }
+
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent(pass = PointerEventPass.Main)
+                                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+
+                                    if (change.changedToUpIgnoreConsumed() || !change.pressed) {
+                                        holdJob?.cancel()
+                                        if (dragActivated) {
+                                            draggingGoalId = null
+                                            dragOffsetY = 0f
+                                            rowInteraction.tryEmit(PressInteraction.Cancel(press))
+                                        } else {
+                                            if (holdingGoalId == hitGoal.id) holdingGoalId = null
+                                            scope.launch { activeHoldProgress.snapTo(0f) }
+                                            if (!canceledForScroll && !change.isConsumed) {
+                                                rowInteraction.tryEmit(PressInteraction.Release(press))
+                                                val currentGoal = latestGoals.firstOrNull { it.id == hitGoal.id }
+                                                if (currentGoal != null) latestOnToggleGoal(currentGoal)
+                                            } else {
+                                                rowInteraction.tryEmit(PressInteraction.Cancel(press))
+                                            }
+                                        }
+                                        break
+                                    }
+
+                                    if (dragActivated) {
+                                        change.consume()
+                                        var deltaY = change.position.y - anchorY
+                                        val threshold = stepHeight * 0.5f
+                                        var swapped = false
+                                        var idx = workingIds.indexOf(hitGoal.id)
+                                        if (idx >= 0) {
+                                            while (deltaY > threshold && idx < workingIds.lastIndex) {
+                                                val tmp = workingIds[idx]
+                                                workingIds[idx] = workingIds[idx + 1]
+                                                workingIds[idx + 1] = tmp
+                                                anchorY += stepHeight
+                                                deltaY = change.position.y - anchorY
+                                                idx += 1
+                                                swapped = true
+                                            }
+                                            while (deltaY < -threshold && idx > 0) {
+                                                val tmp = workingIds[idx]
+                                                workingIds[idx] = workingIds[idx - 1]
+                                                workingIds[idx - 1] = tmp
+                                                anchorY -= stepHeight
+                                                deltaY = change.position.y - anchorY
+                                                idx -= 1
+                                                swapped = true
+                                            }
+                                        }
+                                        if (swapped) {
+                                            // Persist immediately on every swap so order can NEVER snap back
+                                            latestOnReorderGoals(workingIds.toList())
+                                            triggerLightTickVibration(context)
+                                        }
+                                        dragOffsetY = deltaY
+                                    } else {
+                                        val distanceY = kotlin.math.abs(change.position.y - downY)
+                                        if (distanceY > touchSlop || change.isConsumed) {
+                                            canceledForScroll = true
+                                            holdJob?.cancel()
+                                            if (holdingGoalId == hitGoal.id) holdingGoalId = null
+                                            scope.launch { activeHoldProgress.snapTo(0f) }
+                                            rowInteraction.tryEmit(PressInteraction.Cancel(press))
+                                            break
+                                        }
+                                    }
+                                }
+                            } finally {
+                                holdJob?.cancel()
+                                if (holdingGoalId == hitGoal.id) holdingGoalId = null
+                                if (draggingGoalId == hitGoal.id) {
+                                    draggingGoalId = null
+                                    dragOffsetY = 0f
+                                }
+                                scope.launch { activeHoldProgress.snapTo(0f) }
+                            }
+                        }
+                    },
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 goals.forEach { goal ->
                     key(goal.id) {
                         val isChecked = goal.id in checkedIds
                         val fileCount = attachmentsByGoal[goal.id]?.size ?: 0
                         val isHolding = holdingGoalId == goal.id
                         val isDragging = draggingGoalId == goal.id
-                        val holdProgress = remember(goal.id) { Animatable(0f) }
-                        val latestOnToggle by rememberUpdatedState { onToggleGoal(goal) }
-                        val interactionSource = remember(goal.id) { MutableInteractionSource() }
+                        val rowInteraction = remember(goal.id) {
+                            interactionSources.getOrPut(goal.id) { MutableInteractionSource() }
+                        }
 
                         CompactGoalRow(
                             goal = goal,
                             isChecked = isChecked,
                             fileCount = fileCount,
                             isHolding = isHolding,
-                            holdProgress = if (isHolding) holdProgress.value else 0f,
+                            holdProgress = if (isHolding) activeHoldProgress.value else 0f,
                             isDragging = isDragging,
                             dragTranslationY = if (isDragging) dragOffsetY else 0f,
-                            interactionSource = interactionSource,
+                            interactionSource = rowInteraction,
                             onToggle = { onToggleGoal(goal) },
                             onOpenSheet = { onOpenAttachmentsSheet(goal) },
                             onDelete = { onRequestDeleteGoal(goal) },
-                            mainAreaModifier = Modifier.pointerInput(goal.id, goals.size > 1) {
-                                val canReorder = goals.size > 1
-                                val touchSlop = viewConfiguration.touchSlop
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = true)
-                                    val pointerId = down.id
-                                    val downPos = down.position
-                                    val press = PressInteraction.Press(downPos)
-                                    interactionSource.tryEmit(press)
-
-                                    var dragActivated = false
-                                    var canceledForScroll = false
-                                    val holdJob = if (canReorder) {
-                                        scope.launch {
-                                            holdingGoalId = goal.id
-                                            holdProgress.snapTo(0f)
-                                            holdProgress.animateTo(
-                                                targetValue = 1f,
-                                                animationSpec = tween(
-                                                    durationMillis = HOLD_TO_DRAG_MS,
-                                                    easing = LinearEasing
-                                                )
-                                            )
-                                            // Completed full 3-second hold without moving or releasing
-                                            dragActivated = true
-                                            holdingGoalId = null
-                                            draggingGoalId = goal.id
-                                            dragOffsetY = 0f
-                                            holdProgress.snapTo(0f)
-                                            interactionSource.tryEmit(PressInteraction.Cancel(press))
-                                            triggerLightTickVibration(context)
-                                        }
-                                    } else {
-                                        null
-                                    }
-
-                                    try {
-                                        while (true) {
-                                            val event = awaitPointerEvent(pass = PointerEventPass.Main)
-                                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                                            if (change.changedToUpIgnoreConsumed() || !change.pressed) {
-                                                holdJob?.cancel()
-                                                if (dragActivated) {
-                                                    draggingGoalId = null
-                                                    dragOffsetY = 0f
-                                                    interactionSource.tryEmit(PressInteraction.Cancel(press))
-                                                } else {
-                                                    if (holdingGoalId == goal.id) holdingGoalId = null
-                                                    scope.launch { holdProgress.snapTo(0f) }
-                                                    if (!canceledForScroll && !change.isConsumed) {
-                                                        interactionSource.tryEmit(PressInteraction.Release(press))
-                                                        latestOnToggle()
-                                                    } else {
-                                                        interactionSource.tryEmit(PressInteraction.Cancel(press))
-                                                    }
-                                                }
-                                                break
-                                            }
-
-                                            if (dragActivated) {
-                                                val deltaY = change.positionChange().y
-                                                change.consume()
-                                                dragOffsetY += deltaY
-                                                val currentList = latestGoals
-                                                val currentIndex = currentList.indexOfFirst { it.id == goal.id }
-                                                if (currentIndex >= 0) {
-                                                    if (dragOffsetY > rowSwapThresholdPx && currentIndex < currentList.lastIndex) {
-                                                        latestOnMoveGoal(currentIndex, 1)
-                                                        dragOffsetY -= rowSwapThresholdPx
-                                                    } else if (dragOffsetY < -rowSwapThresholdPx && currentIndex > 0) {
-                                                        latestOnMoveGoal(currentIndex, -1)
-                                                        dragOffsetY += rowSwapThresholdPx
-                                                    }
-                                                }
-                                            } else {
-                                                val distance = (change.position - downPos).getDistance()
-                                                if (distance > touchSlop || change.isConsumed) {
-                                                    canceledForScroll = true
-                                                    holdJob?.cancel()
-                                                    if (holdingGoalId == goal.id) holdingGoalId = null
-                                                    scope.launch { holdProgress.snapTo(0f) }
-                                                    interactionSource.tryEmit(PressInteraction.Cancel(press))
-                                                    break
-                                                }
-                                            }
-                                        }
-                                    } finally {
-                                        holdJob?.cancel()
-                                        if (holdingGoalId == goal.id) holdingGoalId = null
-                                        if (draggingGoalId == goal.id) {
-                                            draggingGoalId = null
-                                            dragOffsetY = 0f
-                                        }
-                                        scope.launch { holdProgress.snapTo(0f) }
-                                    }
-                                }
+                            modifier = Modifier.onGloballyPositioned { coords ->
+                                rowBoundsMap[goal.id] = coords.positionInParent().y to coords.size.height.toFloat()
                             }
                         )
                     }
@@ -1432,7 +1474,7 @@ private fun CompactGoalRow(
     val rowBorder by animateColorAsState(
         targetValue = when {
             isDragging -> PrimaryBlue
-            isHolding -> PrimaryBorder
+            isHolding -> HoldBorder
             isChecked -> EmeraldBorder
             else -> colors.cardBorder
         },
@@ -1458,12 +1500,12 @@ private fun CompactGoalRow(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .zIndex(if (isDragging) 10f else 0f)
+            .zIndex(if (isDragging) 30f else 0f)
             .graphicsLayer {
                 translationY = dragTranslationY
-                scaleX = if (isDragging) 1.025f else 1f
-                scaleY = if (isDragging) 1.025f else 1f
-                shadowElevation = if (isDragging) 20f else 0f
+                scaleX = if (isDragging) 1.02f else 1f
+                scaleY = if (isDragging) 1.02f else 1f
+                shadowElevation = if (isDragging) 24f else 0f
             }
             .clip(rowShape)
             .background(rowBg)

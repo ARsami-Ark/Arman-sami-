@@ -140,14 +140,36 @@ private fun NoorStudyRoot() {
     var forceOfflineFallback by remember { mutableStateOf(false) }
     var updateDialogState by remember { mutableStateOf<UpdateDialogState>(UpdateDialogState.Hidden) }
 
-    // Silently check GitHub Releases on launch; offline errors are caught and ignored cleanly.
+    // Silently check GitHub Releases on launch: strictly compare against BuildConfig.VERSION_CODE & dismissed_update_build.
     LaunchedEffect(Unit) {
+        val currentVersionCode = BuildConfig.VERSION_CODE
+        val dismissedBuild = AppUpdateManager.getDismissedBuildCode(appContext)
         val availableUpdate = runCatching {
-            AppUpdateManager.checkLatestRelease(BuildConfig.VERSION_CODE)
+            AppUpdateManager.checkLatestRelease(
+                currentVersionCode = currentVersionCode,
+                dismissedVersionCode = dismissedBuild
+            )
         }.getOrNull()
-        if (availableUpdate != null) {
+        if (
+            availableUpdate != null &&
+            availableUpdate.versionCode > currentVersionCode &&
+            availableUpdate.versionCode > dismissedBuild
+        ) {
             updateDialogState = UpdateDialogState.Available(availableUpdate)
         }
+    }
+
+    fun dismissUpdateDialog() {
+        val buildToDismiss = when (val current = updateDialogState) {
+            is UpdateDialogState.Available -> current.update.versionCode
+            is UpdateDialogState.ReadyToInstall -> current.update.versionCode
+            is UpdateDialogState.Error -> current.update.versionCode
+            is UpdateDialogState.Downloading, UpdateDialogState.Hidden -> 0
+        }
+        if (buildToDismiss > 0) {
+            AppUpdateManager.markBuildDismissed(appContext, buildToDismiss)
+        }
+        updateDialogState = UpdateDialogState.Hidden
     }
 
     // Re-check install permission when returning from Android Settings.
@@ -170,6 +192,7 @@ private fun NoorStudyRoot() {
     }
 
     fun startApkDownload(update: GitHubReleaseUpdate) {
+        AppUpdateManager.markBuildInstalledOrStarted(appContext, update.versionCode)
         updateDialogState = UpdateDialogState.Downloading(update = update, progress = 0f)
         scope.launch {
             try {
@@ -354,7 +377,7 @@ private fun NoorStudyRoot() {
             onUpdateNow = ::startApkDownload,
             onOpenSettings = { AppUpdateManager.openInstallPermissionSettings(context) },
             onInstallApk = { apkFile -> AppUpdateManager.launchApkInstaller(context, apkFile) },
-            onDismiss = { updateDialogState = UpdateDialogState.Hidden }
+            onDismiss = ::dismissUpdateDialog
         )
         return
     }
@@ -465,7 +488,7 @@ private fun NoorStudyRoot() {
         onUpdateNow = ::startApkDownload,
         onOpenSettings = { AppUpdateManager.openInstallPermissionSettings(context) },
         onInstallApk = { apkFile -> AppUpdateManager.launchApkInstaller(context, apkFile) },
-        onDismiss = { updateDialogState = UpdateDialogState.Hidden }
+        onDismiss = ::dismissUpdateDialog
     )
 }
 
