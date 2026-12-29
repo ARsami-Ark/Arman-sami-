@@ -288,7 +288,8 @@
     <string name="dialog_delete_attachment_desc">Remove \"%1$s\" from this goal?</string>
     <string name="cd_move_goal_up">Move goal up</string>
     <string name="cd_move_goal_down">Move goal down</string>
-    <string name="goals_reorder_hint">Use ▲/▼ or hold &amp; drag to reorder</string>
+    <string name="goals_reorder_hint">Hold a goal for 3s to drag &amp; reorder</string>
+    <string name="goals_drag_badge">Moving</string>
 
     <!-- Home Horizontal Compartments & Open Canvas Countdown -->
     <string name="app_header_subtitle">Global Study, Habit &amp; Peer Learning</string>
